@@ -1,0 +1,12 @@
+body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #222; }
+header { display: flex; justify-content: space-between; padding: 8px 12px; background: #1a3d6d; color: #fff; }
+#sessao { font-size: 11px; opacity: 0.85; }
+nav { display: flex; border-bottom: 1px solid #ddd; }
+nav button { flex: 1; padding: 8px 4px; border: 0; background: none; cursor: pointer; }
+nav button.ativa { border-bottom: 2px solid #1a3d6d; font-weight: bold; }
+main { padding: 12px; }
+.item { padding: 8px; margin-bottom: 6px; border-left: 4px solid #999; background: #f7f7f7; }
+.item.g0, .item.g1 { border-color: #c62828; }
+.item.g2, .item.g3 { border-color: #ef6c00; }
+.item.g4, .item.g5 { border-color: #f9a825; }
+.vazio { color: #777; }

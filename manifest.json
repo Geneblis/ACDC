@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "AC/DC — Assistente Cooperativo De Contratos",
+  "version": "0.1.0",
+  "description": "Dashboard para gerir processos, contratos e prazos do SEI. Processamento 100% local.",
+  "minimum_chrome_version": "116",
+  "permissions": ["storage", "unlimitedStorage", "sidePanel", "alarms"],
+  "host_permissions": ["*://sei.pe.gov.br/*"],
+  "background": {
+    "service_worker": "src/background/service_worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "src/sidepanel/sidepanel.html"
+  },
+  "action": {
+    "default_title": "Cooper! — AC/DC"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://sei.pe.gov.br/*"],
+      "js": ["src/content/sei_content.js"],
+      "css": ["src/content/sei_content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["src/lib/*.js", "vendor/*"],
+      "matches": ["*://sei.pe.gov.br/*"]
+    }
+  ]
+}

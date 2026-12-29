@@ -1,0 +1,61 @@
+// Date helpers. All dates are ISO strings 'YYYY-MM-DD' handled in UTC.
+
+export function parseISO(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '');
+  return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+}
+
+export function toISO(d) {
+  return d.toISOString().slice(0, 10);
+}
+
+export function todayISO(now = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+// 'dd/mm/yyyy' -> ISO
+export function parseBR(s) {
+  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s || '');
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null;
+}
+
+export function formatBR(iso) {
+  const d = parseISO(iso);
+  if (!d) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+}
+
+export function addDays(iso, n) {
+  const d = parseISO(iso);
+  d.setUTCDate(d.getUTCDate() + n);
+  return toISO(d);
+}
+
+export function addMonths(iso, n) {
+  const d = parseISO(iso);
+  const day = d.getUTCDate();
+  d.setUTCDate(1);
+  d.setUTCMonth(d.getUTCMonth() + n);
+  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+  d.setUTCDate(Math.min(day, last));
+  return toISO(d);
+}
+
+export function diffDays(fromIso, toIso) {
+  return Math.round((parseISO(toIso) - parseISO(fromIso)) / 86400000);
+}
+
+export function monthsBetween(a, b) {
+  const A = parseISO(a);
+  const B = parseISO(b);
+  let m = (B.getUTCFullYear() - A.getUTCFullYear()) * 12 + (B.getUTCMonth() - A.getUTCMonth());
+  if (B.getUTCDate() < A.getUTCDate()) m--;
+  return m;
+}
+
+// End date of a term that starts at `inicio` and lasts `meses` months.
+export function calcTermino(inicio, meses) {
+  return addDays(addMonths(inicio, meses), -1);
+}
