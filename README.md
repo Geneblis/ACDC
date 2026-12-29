@@ -1,4 +1,4 @@
-# AC/DC — Assistente Cooperativo De Contratos
+# AC/DC — Assistente de Controles De Contratos
 
 > **Cooper!** Gerir o SEI sem sofrer.
 
