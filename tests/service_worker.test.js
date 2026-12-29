@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { instalarChrome } from './chrome-falso.js';
+
+const { enviar, abas, badge } = instalarChrome();
+await import('../src/background/service_worker.js');
+const { atualizar, carregar, apagarTudo, lerItem } = await import('../src/lib/storage.js');
+const { novoContrato } = await import('../src/lib/contratos.js');
+
+const pagina = (host = 'sei.exemplo.test', tab = 7) => ({ id: 'teste', url: `https://${host}/sei/controlador.php`, tab: { id: tab } });
+const painel = { id: 'teste', url: 'chrome-extension://teste/src/sidepanel/sidepanel.html' };
+const respirar = () => new Promise((r) => { setTimeout(r, 30); });
+const SEI = '0001.000123/2026-11';
+const item = (id, numero, vermelho, tipo) => ({ id, numero, vermelho, dica: `return infraTooltipMostrar('Serviço','${tipo}');` });
+
+test('data from early builds moves to IndexedDB and leaves the old storage', async () => {
+  await chrome.storage.local.set({ acdc_db_v1: { versao: 1, contratos: [{ id: 'velho', numero_contrato: '1/2025' }], filaA: [], filaB: [], config: {} } });
+  assert.equal((await carregar()).contratos[0].numero_contrato, '1/2025');
+  assert.deepEqual(await chrome.storage.local.get(null), {});
+  await atualizar((d) => { d.contratos = []; });
+  assert.equal((await carregar()).contratos.length, 0);
+});
+
+test('the first SEI address is trusted, another one is refused until the user accepts', async () => {
+  const r = await enviar({ tipo: 'SEI_PAGINA', sessao: { usuario: 'Ana', unidade: 'U' }, idProc: '', temPesquisa: true }, pagina());
+  assert.equal(r.ok, true);
+  assert.equal((await enviar({ tipo: 'SEI_PAGINA' }, pagina('malicioso.test'))).ok, false);
+  assert.equal((await chrome.storage.session.get('hostNovo')).hostNovo, 'malicioso.test');
+  assert.equal((await chrome.storage.session.get('sessaoSei')).sessaoSei.usuario, 'Ana');
+});
+
+test('pages cannot call panel actions and unknown messages are ignored', async () => {
+  assert.equal(await enviar({ tipo: 'NAVEGAR', destino: 'processo', numero: '1' }, pagina()), undefined);
+  assert.equal(await enviar({ tipo: 'constructor' }, pagina()), undefined);
+  assert.equal(await enviar({ tipo: 'SEI_PAGINA' }, { ...pagina(), id: 'outra-extensao' }), undefined);
+});
+
+test('new processes: unread contract process is counted until it is opened', async () => {
+  const contrato = novoContrato({ sei: SEI, numero_contrato: '20/2026', termino_vigencia: '2020-01-01' });
+  await atualizar((d) => { d.contratos.push(contrato); });
+  const r = await enviar({ tipo: 'LISTA_PROCESSOS', itens: [
+    item('101', SEI, false, 'Contrato'), item('102', '0001.000999/2026-22', true, 'Licitação: Pregão'), item('103', '0001.000777/2026-33', true, 'Pessoal: Férias'),
+    { id: 'x', numero: 1 }, null,
+  ] }, pagina());
+  assert.deepEqual(r.marcas.map((m) => [m.id, m.novo, m.semaforo]), [['101', false, 'vermelho'], ['102', true, undefined], ['103', false, undefined]]);
+  await respirar();
+  assert.equal(badge.texto, '2');
+  await enviar({ tipo: 'SEI_PAGINA', idProc: '102', temPesquisa: true }, pagina());
+  await respirar();
+  assert.equal(badge.texto, '1');
+});
+
+test('a new amendment in the tree becomes an alert on the right contract', async () => {
+  await enviar({ tipo: 'ARVORE', numero: SEI, docs: [{ id: '503', nome: 'Termo Aditivo 01 (7000503)' }, { id: 'zz', nome: 'Aditivo' }] }, pagina());
+  assert.deepEqual((await carregar()).contratos[0].docs_novos, [{ id: '503', nome: 'Termo Aditivo 01 (7000503)' }]);
+});
+
+test('navigation: search first, then act when the process opens; throttled', async () => {
+  abas.responder = async () => ({ ok: true });
+  assert.equal((await enviar({ tipo: 'NAVEGAR', destino: 'andamentos', numero: SEI }, painel)).ok, true);
+  assert.match((await enviar({ tipo: 'NAVEGAR', destino: 'andamentos', numero: SEI }, painel)).erro, /Aguarde/);
+  const outraAba = await enviar({ tipo: 'SEI_PAGINA', idProc: '101', temPesquisa: true }, pagina(undefined, 8));
+  assert.equal(outraAba.acao, null);
+  const r = await enviar({ tipo: 'SEI_PAGINA', idProc: '101', temPesquisa: true }, pagina());
+  assert.equal(r.acao.destino, 'andamentos');
+  assert.equal((await enviar({ tipo: 'SEI_PAGINA', idProc: '101', temPesquisa: true }, pagina())).acao, null);
+});
+
+test('navigation without a SEI tab opens SEI and survives the login', async () => {
+  abas.responder = async () => { throw new Error('closed'); };
+  await chrome.storage.session.remove('ultimaNavegacao');
+  await enviar({ tipo: 'NAVEGAR', destino: 'dados', numero: SEI }, painel);
+  assert.deepEqual(abas.criadas, ['https://sei.exemplo.test/sei/']);
+  assert.equal((await enviar({ tipo: 'SEI_PAGINA', temPesquisa: false }, pagina(undefined, 9))).acao, null);
+  assert.deepEqual((await enviar({ tipo: 'SEI_PAGINA', temPesquisa: true }, pagina(undefined, 9))).acao, { destino: 'pesquisar', numero: SEI });
+  assert.equal((await enviar({ tipo: 'SEI_PAGINA', idProc: '101', temPesquisa: true }, pagina(undefined, 9))).acao.destino, 'dados');
+});
+
+test('erase everything leaves nothing behind', async () => {
+  await apagarTudo();
+  await respirar();
+  const db = await carregar();
+  assert.deepEqual([db.contratos, db.config.setores, await lerItem('sei'), await lerItem('vistos')], [[], [], undefined, undefined]);
+  assert.deepEqual([await chrome.storage.local.get(null), await chrome.storage.session.get(null), badge.texto], [{}, {}, '']);
+});

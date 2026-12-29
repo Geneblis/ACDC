@@ -2,7 +2,9 @@
 
 export function parseISO(s) {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '');
-  return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  if (!m) return null;
+  const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return d.getUTCMonth() === +m[2] - 1 ? d : null; // rejects 2026-02-31
 }
 
 export function toISO(d) {
@@ -14,10 +16,23 @@ export function todayISO(now = new Date()) {
   return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
 }
 
-// 'dd/mm/yyyy' -> ISO
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
+// 'dd/mm/yyyy', 'yyyy-mm-dd' or '5 de março de 2026' -> ISO, null when absent or not a real date.
 export function parseBR(s) {
-  const m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s || '');
-  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : null;
+  const t = String(s || '').toLowerCase();
+  let m = /(\d{4})-(\d{2})-(\d{2})/.exec(t);
+  let iso = m && m[0];
+  if (!iso && (m = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(t))) iso = `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  if (!iso && (m = /(\d{1,2})º?\s+de\s+([a-zç]+)\s+de\s+(\d{4})/.exec(t))) {
+    const mes = MESES.indexOf(m[2].replace('marco', 'março')) + 1;
+    iso = `${m[3]}-${String(mes).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+  return iso && parseISO(iso) ? iso : null;
+}
+
+export function diaSemana(iso) {
+  return ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'][parseISO(iso).getUTCDay()];
 }
 
 export function formatBR(iso) {

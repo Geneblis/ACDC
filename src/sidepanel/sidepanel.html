@@ -10,13 +10,16 @@
     <strong>AC/DC</strong>
     <span id="sessao"></span>
   </header>
-  <nav id="abas">
-    <button data-aba="alertas" class="ativa">Alertas</button>
+  <nav id="abas" aria-label="Telas">
+    <button data-aba="alertas">Alertas</button>
+    <button data-aba="novos">Novos</button>
     <button data-aba="inventario">Inventário</button>
-    <button data-aba="filaA">Fila A</button>
-    <button data-aba="filaB">Fila B</button>
+    <button data-aba="filaA" title="Fila A: novas contratações">Fila A</button>
+    <button data-aba="filaB" title="Fila B: renovações">Fila B</button>
     <button data-aba="dados">Dados</button>
+    <button data-aba="ajustes">Ajustes</button>
   </nav>
+  <div id="aviso" role="status" aria-live="polite"></div>
   <main id="conteudo"></main>
   <script type="module" src="sidepanel.js"></script>
 </body>

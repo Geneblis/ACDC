@@ -36,3 +36,30 @@ tr.acdc-sem-verde { box-shadow: inset 4px 0 0 #2e7d32; }
 tr.acdc-sem-amarelo { box-shadow: inset 4px 0 0 #f9a825; }
 tr.acdc-sem-vermelho { box-shadow: inset 4px 0 0 #c62828; }
 tr.acdc-sem-roxo { box-shadow: inset 4px 0 0 #6a1b9a; }
+.acdc-alerta-global.acdc-ok { background: #2e7d32; }
+.acdc-aviso {
+  position: fixed;
+  left: 50%;
+  top: 48px;
+  transform: translateX(-50%);
+  z-index: 99999;
+  max-width: 420px;
+  padding: 10px 14px;
+  border: 1px solid #ffe082;
+  border-radius: 5px;
+  background: #fff8e1;
+  color: #5d4037;
+  font: 13px/1.4 sans-serif;
+  cursor: pointer;
+}
+.acdc-selo {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #486581;
+  color: #fff;
+  font: bold 10px/1.4 sans-serif;
+}
+.acdc-selo.acdc-novo { background: #c62828; }
+@media (prefers-reduced-motion: reduce) { .acdc-pulsar { animation: none; } }

@@ -61,3 +61,25 @@ h4.sub { margin: 10px 0 4px; font-size: 11px; text-transform: uppercase; color: 
 
 .audit-row { font-size: 11px; padding: 4px 0; border-bottom: 1px solid #e2e8f0; }
 .bloco { margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid #e2e8f0; }
+
+nav { flex-wrap: wrap; }
+nav button { flex: 1 1 auto; padding: 8px 4px; }
+#aviso { padding: 0 12px; }
+#aviso .msg { margin: 8px 0 0; }
+[hidden] { display: none !important; }
+input[type="checkbox"] { margin: 2px 0 0; }
+.campo > span:first-child { font-size: 11px; font-weight: 600; color: #486581; }
+.sugestao { display: block; }
+.g6 { border-left-color: #1a3d6d; }
+.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.dupla { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.filtros { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.filtros select, .filtros input { width: 100%; padding: 5px 7px; border: 1px solid #bcccdc; border-radius: 4px; font-size: 12px; }
+.filtros input[type="search"] { grid-column: 1 / -1; }
+.etapa { padding: 6px 0; border-bottom: 1px dashed #e2e8f0; }
+.etapa > label { display: flex; gap: 6px; font-size: 12px; }
+.etapa .dupla { margin: 4px 0 0 22px; }
+.extraido { display: grid; grid-template-columns: 18px 1fr; gap: 6px; padding: 5px 0; border-bottom: 1px dashed #e2e8f0; }
+.extraido q { display: block; font-size: 11px; color: #52606d; overflow-wrap: anywhere; }
+.lista { margin: 4px 0; padding-left: 18px; font-size: 12px; }
+.card > div { overflow-wrap: anywhere; }
