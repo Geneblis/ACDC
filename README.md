@@ -25,11 +25,15 @@ Este projeto nasceu para tornar essa rotina **o mais prazerosa possível**:
 
 O objetivo de longo prazo é que o plugin funcione como a **interface principal** de trabalho, com o SEI ficando em segundo plano como fonte de dados.
 
-### Hoje
+### Hoje (Release v0.1.0)
 - Painel lateral (side panel) aberto sobre o SEI.
-- Leitura das telas do SEI e extração de dados relevantes (números de processo, datas, CNPJ etc.).
-- Motor de regras de prazos (RN01–RN06) com alertas e semáforo.
-- Armazenamento 100% local no navegador, com trilha de auditoria somente de inclusão.
+- **Alertas:** triagem ordenada por gravidade (VENCIDO, D-3, D-30, DOC_VENCIDO, D-60, D-90), geração de e-mail (`mailto:`) e cópia do texto do alerta.
+- **Inventário:** lista com busca e filtro por status, semáforo de alerta, formulário com os 24 campos, validação de CNPJ e datas, aviso de limite de 60 meses (RN01) e trilha de auditoria imutável (GESTOR, FISCAL, VALOR, NATUREZA).
+- **Fila A (novas contratações):** acompanhamento por etapas, Atestado de Capacidade Técnica (exclusivo Fila A — RN05), ordem obrigatória da PAD (RN06) e promoção para o Inventário (Ciclo 0).
+- **Fila B (renovações):** checklist dos 11 documentos com status, validade e link SEI, etapas, ordem da PAD (RN06) e aplicação de Termo Aditivo (RN01/RN02/RN04).
+- **Dados:** exportação CSV (Inventário, Fila A e Fila B) compatível com Excel, e backup/restauração em JSON.
+- Integração visual básica com o SEI: botão flutuante de alerta e semáforo na tabela do Controle de Processos.
+- Armazenamento 100% local no navegador.
 
 ### Próximos passos
 - **Gestão de prazos de contratos extremamente intuitiva:** inventário de contratos, linha do tempo de vigência, aditivos e trava de 60 meses.
@@ -50,13 +54,19 @@ O objetivo de longo prazo é que o plugin funcione como a **interface principal*
 - **Simplicidade:** cada tela deve resolver um problema real com o menor número de cliques.
 - **Código aberto:** qualquer pessoa pode usar, estudar, adaptar e contribuir.
 
-## Como instalar (modo desenvolvedor)
+## Como instalar
 
-1. Baixe ou clone este repositório.
+### Pela Release (recomendado)
+
+1. Baixe `acdc-v0.1.0.zip` na página de *Releases* e extraia a pasta.
 2. Abra `chrome://extensions` (ou `edge://extensions`).
 3. Ative o **Modo do desenvolvedor**.
-4. Clique em **Carregar sem compactação** e selecione a pasta do projeto.
+4. Clique em **Carregar sem compactação** e selecione a pasta extraída.
 5. Faça login no SEI da sua instituição (atualmente configurado para `https://sei.pe.gov.br`) e clique no ícone da extensão para abrir o painel.
+
+### Pelo código-fonte
+
+Clone este repositório e siga os passos 2 a 5 acima selecionando a pasta do projeto.
 
 ## Estrutura do projeto
 
@@ -70,6 +80,8 @@ src/
   lib/
     constants.js                 enums do domínio, 24 campos do inventário, checklists e etapas
     rulesEngine.js               regras RN01–RN06 (puras e testáveis)
+    contratos.js                 operações de contrato, aditivo, Fila A/B e promoção
+    exportar.js                  exportação CSV e geração de e-mail de alerta
     dates.js, cnpj.js            utilitários
     extractors.js                extração por regex de textos do SEI
     storage.js                   chrome.storage.local + log de auditoria somente de inclusão
@@ -78,16 +90,16 @@ vendor/                          (futuro) pdf.js para leitura de PDFs
 
 Os requisitos detalhados estão em [documento_de_requisitos_addon_sei_pe_gerad_age_pe.md](documento_de_requisitos_addon_sei_pe_gerad_age_pe.md).
 
-## Status
+## Status e próximos planos
 
-Projeto em fase inicial (v0.1.0). Já existe: manifest, armazenamento, regras RN01–RN06, botão de alerta, semáforo e aba de alertas. Itens em aberto estão marcados com `TODO` no código:
+Versão inicial instalável (**v0.1.0**). Itens deixados para as próximas versões:
 
-- RF03: links diretos (pesquisa rápida) e "Extrair desta Tela Agora"
-- RF04: demais extratores, leitura de PDF e detecção de novos documentos
-- RF05: formulário do inventário; RF06: Fila A; RF07: Fila B
-- RF08: gravação da trilha de auditoria (GESTOR, FISCAL, VALOR, NATUREZA)
-- RF09: exportação, backup e e-mail de alerta
-- Testes unitários (`node --test`)
+- RF03: links diretos (pesquisa rápida) e botão "Extrair desta Tela Agora"
+- RF04: demais extratores, leitura de PDF (`vendor/pdf.js`) e detecção automática de novos documentos
+- Exportação nativa `.XLSX` (hoje exporta `.CSV` compatível com Excel)
+- Configuração editável por instituição (endereço do SEI, setores, etapas e regras)
+- Testes unitários automatizados (`node --test`)
+- Integrações com Google Sheets / Excel e notificações automáticas de prazo
 
 ## Como contribuir
 
