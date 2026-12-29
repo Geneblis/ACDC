@@ -12,6 +12,21 @@
   cursor: pointer;
 }
 .acdc-pulsar { animation: acdc-pulse 1.5s infinite; }
+.acdc-extrair {
+  position: fixed;
+  right: 16px;
+  bottom: 18px;
+  z-index: 99999;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 5px;
+  background: #1a3d6d;
+  color: #fff;
+  font: 600 12px/1.2 sans-serif;
+  cursor: pointer;
+  box-shadow: 0 2px 8px #0003;
+}
+.acdc-extrair:disabled { opacity: 0.75; cursor: wait; }
 @keyframes acdc-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(198, 40, 40, 0.6); }
   50% { box-shadow: 0 0 0 8px rgba(198, 40, 40, 0); }

@@ -43,7 +43,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'SESSAO_SEI':
         await chrome.storage.session.set({ sessaoSei: msg.sessao });
         return { ok: true };
-      // TODO: 'NAVEGAR' (RF03 deep links via pesquisa rápida), 'EXTRACAO' (RF03.6 / RF04).
+      case 'EXTRACAO_SEI': {
+        const abrirPainel = chrome.sidePanel.open({ tabId: sender.tab.id });
+        await chrome.storage.session.set({ extracaoSei: msg.extracao });
+        await abrirPainel;
+        return { ok: true };
+      }
+      // TODO: 'NAVEGAR' (RF03 deep links via pesquisa rápida).
       default:
         return { ok: false, erro: `Mensagem desconhecida: ${msg.type}` };
     }

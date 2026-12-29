@@ -31,6 +31,7 @@ O objetivo de longo prazo é que o plugin funcione como a **interface principal*
 - **Inventário:** lista com busca e filtro por status, semáforo de alerta, formulário com os 24 campos, validação de CNPJ e datas, aviso de limite de 60 meses (RN01) e trilha de auditoria imutável (GESTOR, FISCAL, VALOR, NATUREZA).
 - **Fila A (novas contratações):** acompanhamento por etapas, Atestado de Capacidade Técnica (exclusivo Fila A — RN05), ordem obrigatória da PAD (RN06) e promoção para o Inventário (Ciclo 0).
 - **Fila B (renovações):** checklist dos 11 documentos com status, validade e link SEI, etapas, ordem da PAD (RN06) e aplicação de Termo Aditivo (RN01/RN02/RN04).
+- **Extração assistida:** em um processo já aberto no SEI, o botão "Extrair desta tela" encontra campos do contrato e apresenta os valores com seus trechos de origem para revisão antes de preencher o formulário.
 - **Dados:** exportação CSV (Inventário, Fila A e Fila B) compatível com Excel, e backup/restauração em JSON.
 - Integração visual básica com o SEI: botão flutuante de alerta e semáforo na tabela do Controle de Processos.
 - Armazenamento 100% local no navegador.
@@ -94,7 +95,7 @@ Os requisitos detalhados estão em [documento_de_requisitos_addon_sei_pe_gerad_a
 
 Versão inicial instalável (**v0.1.0**). Itens deixados para as próximas versões:
 
-- RF03: links diretos (pesquisa rápida) e botão "Extrair desta Tela Agora"
+- RF03: links diretos (pesquisa rápida)
 - RF04: demais extratores, leitura de PDF (`vendor/pdf.js`) e detecção automática de novos documentos
 - Exportação nativa `.XLSX` (hoje exporta `.CSV` compatível com Excel)
 - Configuração editável por instituição (endereço do SEI, setores, etapas e regras)
