@@ -5,7 +5,7 @@
   if (window.top !== window) return;
 
   const lib = (p) => import(chrome.runtime.getURL(p));
-  const [{ carregar, onMudanca }, rules, { parseTooltip }, { onlyDigits }] = await Promise.all([
+  const [{ carregar, onMudanca }, rules, { parseTooltip, extrairCamposContrato }, { onlyDigits }] = await Promise.all([
     lib('src/lib/storage.js'),
     lib('src/lib/rulesEngine.js'),
     lib('src/lib/extractors.js'),
@@ -49,15 +49,59 @@
     });
   }
 
+  function textoDocumentoAtual() {
+    const partes = [document.body?.innerText || ''];
+    const doc = document.getElementById('ifrVisualizacao')?.contentDocument;
+    if (doc?.body?.innerText) partes.push(doc.body.innerText);
+    return partes.join('\n');
+  }
+
+  function instalarBotaoExtracao() {
+    if (acao !== 'procedimento_trabalhar' || document.getElementById('acdc-extrair')) return;
+    const extrair = document.createElement('button');
+    extrair.id = 'acdc-extrair';
+    extrair.className = 'acdc-extrair';
+    extrair.type = 'button';
+    extrair.textContent = 'Extrair desta tela';
+    extrair.title = 'Ler somente o conteúdo já aberto nesta tela do SEI';
+    extrair.addEventListener('click', async () => {
+      extrair.disabled = true;
+      extrair.textContent = 'Lendo tela...';
+      try {
+        const texto = textoDocumentoAtual();
+        const campos = extrairCamposContrato(texto);
+        if (!Object.keys(campos).length) {
+          extrair.textContent = 'Nenhum campo encontrado';
+          setTimeout(() => { extrair.textContent = 'Extrair desta tela'; }, 2500);
+          return;
+        }
+        await chrome.runtime.sendMessage({
+          type: 'EXTRACAO_SEI',
+          extracao: { campos, origem: location.href, em: new Date().toISOString() },
+        });
+        extrair.textContent = 'Confira no painel';
+      } catch (e) {
+        extrair.textContent = 'Falha ao extrair';
+        console.error('AC/DC: falha na extração manual do SEI', e);
+      } finally {
+        setTimeout(() => {
+          extrair.disabled = false;
+          extrair.textContent = 'Extrair desta tela';
+        }, 2500);
+      }
+    });
+    document.body.appendChild(extrair);
+  }
+
   detectarSessao();
   atualizarBotao();
   if (acao === 'procedimento_controlar') marcarControleProcessos();
+  instalarBotaoExtracao();
   onMudanca(() => {
     atualizarBotao();
     if (acao === 'procedimento_controlar') marcarControleProcessos();
   });
 
-  // TODO: RF03.6 floating "Extrair desta Tela Agora" on procedimento_trabalhar (ifrArvore / ifrVisualizacao).
   // TODO: RF04.5 scan ifrArvore for new Aditivo / Apostilamento / Designação documents.
   // TODO: RF03 handle 'PESQUISA_RAPIDA' message (#txtPesquisaRapida) for deep links.
 })();

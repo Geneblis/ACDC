@@ -24,6 +24,8 @@ let editandoContratoId = null; // null = list, 'novo' = new, id = edit
 let expandidoA = null;
 let expandidoB = null;
 let feedback = null; // { tipo: 'ok'|'erro'|'aviso', texto }
+let extracaoPendente = null;
+let camposImportados = {};
 
 const h = (tag, props = {}, ...filhos) => {
   const el = Object.assign(document.createElement(tag), props);
@@ -511,8 +513,35 @@ const telas = {
 
 function renderFormContrato(db) {
   const existente = editandoContratoId === 'novo' ? null : db.contratos.find((x) => x.id === editandoContratoId);
-  const c = existente || novoContrato();
+  const c = { ...(existente || novoContrato()), ...camposImportados };
   const docAuditoriaInput = h('input', { type: 'text', name: '_doc_sei', placeholder: 'Nº doc SEI (para trilha de auditoria, se alterar)' });
+
+  const extracaoCard = extracaoPendente
+    ? h('div', { className: 'card' },
+      h('strong', {}, 'Extração assistida do SEI'),
+      h('p', { className: 'meta' }, 'Revise os valores e os trechos de origem antes de aplicar ao formulário. Nada será salvo sem sua confirmação.'),
+      ...Object.entries(extracaoPendente.campos).map(([chave, resultado]) =>
+        h('details', { style: 'margin:6px 0;' },
+          h('summary', {}, `${CAMPOS_INVENTARIO.find((f) => f.key === chave)?.label || chave}: ${resultado.valor}`),
+          h('p', { className: 'meta' }, resultado.trecho))),
+      h('div', { className: 'card-acoes' },
+        h('button', {
+          className: 'btn prim mini',
+          onclick: () => { camposImportados = Object.fromEntries(Object.entries(extracaoPendente.campos).map(([k, v]) => [k, v.valor])); render(); },
+        }, 'Usar valores no formulário'),
+        h('button', {
+          className: 'btn mini',
+          onclick: async () => {
+            extracaoPendente = null;
+            camposImportados = {};
+            await chrome.storage.session.remove('extracaoSei');
+            render();
+          },
+        }, 'Descartar')))
+    : null;
+  const extracaoAviso = Object.keys(camposImportados).length
+    ? h('div', { className: 'msg aviso' }, 'Valores extraídos preenchidos. Confira e ajuste os campos antes de salvar.')
+    : null;
 
   const form = h('form', {
     className: 'form-grid',
@@ -536,6 +565,9 @@ function renderFormContrato(db) {
         doc: fd.get('_doc_sei') || '',
       }));
       setMsg(avisos.length ? 'aviso' : 'ok', avisos.length ? `Salvo com aviso: ${avisos.join(' ')}` : 'Contrato salvo.');
+      extracaoPendente = null;
+      camposImportados = {};
+      await chrome.storage.session.remove('extracaoSei');
       editandoContratoId = null;
       render();
     },
@@ -579,6 +611,8 @@ function renderFormContrato(db) {
 
   return [
     renderMsg(),
+    extracaoCard,
+    extracaoAviso,
     h('div', { className: 'card-topo', style: 'margin-bottom:6px;' },
       h('strong', {}, existente ? `Editar ${c.numero_contrato || 'contrato'}` : 'Novo contrato'),
       h('button', { className: 'btn mini', onclick: () => { editandoContratoId = null; render(); } }, 'Voltar')),
@@ -602,6 +636,25 @@ document.getElementById('abas').addEventListener('click', (e) => {
 chrome.storage.session.get('sessaoSei').then((r) => {
   sessaoSei = r.sessaoSei || null;
   if (sessaoSei) document.getElementById('sessao').textContent = `${sessaoSei.usuario} · ${sessaoSei.unidade || ''}`;
+});
+
+chrome.storage.session.get('extracaoSei').then((r) => {
+  if (!r.extracaoSei) return;
+  extracaoPendente = r.extracaoSei;
+  abaAtual = 'inventario';
+  editandoContratoId = 'novo';
+  document.querySelectorAll('#abas button').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === abaAtual));
+  render();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.extracaoSei?.newValue) return;
+  extracaoPendente = changes.extracaoSei.newValue;
+  camposImportados = {};
+  abaAtual = 'inventario';
+  editandoContratoId = 'novo';
+  document.querySelectorAll('#abas button').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === abaAtual));
+  render();
 });
 
 onMudanca(render);
