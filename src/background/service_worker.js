@@ -1,18 +1,15 @@
-// Service worker: badge counter, alerts, SEI page messages and navigation requests.
-// Everything that comes from a page is untrusted: it is type-checked, bounded and never saved to the inventory by itself.
+// Service worker: badge counter, alerts, passive open-process metadata, and safe navigation.
+// Never auto-extracts or auto-saves document contents into the inventory.
 
 import { carregar, atualizar, gravarItem, lerItem, onMudanca } from '../lib/storage.js';
 import { listarPendencias, atualizarStatusAutomatico, calcAlerta } from '../lib/rulesEngine.js';
 import { CFG } from '../lib/config.js';
-import { registrarArvore } from '../lib/contratos.js';
 import { onlyDigits } from '../lib/cnpj.js';
 import { parseTooltip } from '../lib/extractors.js';
 import { descrever, ehNovo, juntarListas, registrarLista, vistosVazio } from '../lib/novos.js';
 
 const PRAZO_ACAO = 5 * 60_000;
 
-
-// Set on every start, not only on install: an extension loaded while disabled may never get that event.
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
 chrome.alarms.get('recalcular').then((a) => a || chrome.alarms.create('recalcular', { periodInMinutes: 60 }));
 
@@ -36,21 +33,18 @@ async function contagem() {
   };
 }
 
-// `reler` asks the open SEI page to refresh its marks; only when contracts or settings change, never for page reads.
 async function recalcular(reler = false) {
   if (atualizarStatusAutomatico(await carregar())) await atualizar((db) => atualizarStatusAutomatico(db));
   const n = await contagem();
   const total = n.pendencias + n.novos;
   await chrome.action.setBadgeBackgroundColor({ color: '#c62828' });
   await chrome.action.setBadgeText({ text: total ? String(total) : '' });
-  // Tabs without the extension's script just refuse the message.
   for (const aba of await chrome.tabs.query({})) chrome.tabs.sendMessage(aba.id, { tipo: 'CONTAGEM', reler, ...n }).catch(() => {});
 }
 
 const texto = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const idSei = (v) => (/^\d{1,20}$/.test(v) ? String(v) : '');
 
-// Zero setup: the first SEI address seen becomes the trusted one. Any other needs the user's OK in the panel.
 async function origemConfiavel(sender) {
   const { protocol, host } = new URL(sender.url || 'about:blank');
   if (protocol !== 'https:' || !sender.tab) return false;
@@ -73,7 +67,6 @@ async function marcarAberto(id) {
   });
 }
 
-// What the page should do now to finish a navigation the user asked for in the panel.
 async function proximaAcao(idProc, tabId) {
   const a = await sessao('acaoPendente');
   if (!a) return null;
@@ -103,16 +96,32 @@ const daPagina = {
       abaSei: sender.tab.id,
       sessaoSei: { usuario: texto(msg.sessao?.usuario, 200), unidade: texto(msg.sessao?.unidade, 200) },
     });
+    if (!idProc) await chrome.storage.session.remove('processoAberto');
     if (idProc) {
       await marcarAberto(idProc);
       recalcular();
     }
-    // The login screen has no quick search, so the pending action waits for the next page.
     const acao = msg.temPesquisa || idProc ? await proximaAcao(idProc, sender.tab.id) : null;
     return { ok: true, ...(await contagem()), acao };
   },
 
-  // RF04.1 / RF02.3 — passive reading of "Controle de Processos".
+  // Passive metadata only: unlocks the analysis buttons in the sidepanel without reading/saving content.
+  async PROCESSO_ABERTO(msg, sender) {
+    const numero = texto(msg.numero, 60);
+    if (!numero) return { ok: true };
+    await chrome.storage.session.set({
+      processoAberto: {
+        tabId: sender.tab.id,
+        idProc: idSei(msg.idProc),
+        numero,
+        totalDocs: Math.max(0, Number(msg.totalDocs) || 0),
+        totalPastasFechadas: Math.max(0, Number(msg.totalPastasFechadas) || 0),
+        em: Date.now(),
+      },
+    });
+    return { ok: true };
+  },
+
   async LISTA_PROCESSOS(msg) {
     const { contratos } = await carregar();
     const lidos = (Array.isArray(msg.itens) ? msg.itens : []).slice(0, 1000)
@@ -134,25 +143,9 @@ const daPagina = {
       }),
     };
   },
-
-  // RF04.5 — documents of an open process, compared with the monitored contract.
-  async ARVORE(msg) {
-    const numero = onlyDigits(texto(msg.numero, 60));
-    if (!numero) return { ok: true };
-    const docs = (Array.isArray(msg.docs) ? msg.docs : []).slice(0, 5000)
-      .map((d) => ({ id: idSei(d?.id), nome: texto(d?.nome, 300) })).filter((d) => d.id && d.nome);
-    await atualizar((db) => {
-      const c = db.contratos.find((x) => onlyDigits(x.sei) === numero);
-      return c ? registrarArvore(c, docs) : false;
-    });
-    recalcular();
-    return { ok: true };
-  },
 };
 
-// Requests from the panel.
 const doPainel = {
-  // RF03 — goes to a SEI screen through SEI's own quick search (saved SEI links expire with the session).
   async NAVEGAR(msg) {
     const sei = await lerItem('sei');
     if (!sei) return { ok: false, erro: 'Abra o SEI uma vez e faça login para a extensão reconhecer o endereço.' };
@@ -189,13 +182,13 @@ const doPainel = {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || typeof msg?.tipo !== 'string') return false;
   const daExtensao = sender.url?.startsWith(chrome.runtime.getURL(''));
-  // sidePanel.open must run inside the click that sent the message, before any await.
   if (sender.tab && ['ABRIR_PAINEL', 'PEDIR_EXTRACAO'].includes(msg.tipo)) {
     const abrir = chrome.sidePanel.open({ tabId: sender.tab.id });
     (async () => {
       await abrir;
       if (msg.tipo === 'PEDIR_EXTRACAO' && await origemConfiavel(sender)) {
-        await chrome.storage.session.set({ pedidoExtracao: { tabId: sender.tab.id, em: Date.now() } });
+        const modo = msg.modo === 'tela' ? 'tela' : 'processo';
+        await chrome.storage.session.set({ pedidoExtracao: { tabId: sender.tab.id, modo, em: Date.now() } });
       }
       return { ok: true };
     })().then(sendResponse, (e) => sendResponse({ ok: false, erro: e.message }));

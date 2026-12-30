@@ -9,12 +9,18 @@ import { ehNovo, registrarLista, vistosVazio, descrever, juntarListas } from '..
 
 const log = (campo) => ({ em: '2026-01-01', usuario: 'u', campo, anterior: '1', novo: '2', doc_sei: '' });
 
-test('version 1 data is migrated without losing fields', () => {
+test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
   const db = sanearBanco({
     versao: 1,
-    contratos: [{ id: 'a', numero_processo_xyz: 'P-9', valor: 10, naturezas_despesa: '3.3.90.39 - Serviços', contatos: 'a@b.com', objeto_aditado: 'TA 1', log_auditoria: [log('valor')] }],
-    filaA: [{ id: 'f', etapas: { publicacao_abc: { concluida: true } }, pad: { envio_abc: { concluido: true } } }],
-    filaB: [{ id: 'g', contrato_id: 'a', pad: { aval_abc: { concluido: true } }, checklist: [{ id: 'cndt', status: 'Válido' }] }],
+    contratos: [{
+      id: 'a', numero_processo_xyz: 'P-9', valor: 10, naturezas_despesa: '3.3.90.39 - Serviços',
+      contatos: 'a@b.com', objeto_aditado: 'TA 1', log_auditoria: [log('valor')],
+      documentos_sei: [{ id: '1', numero_sei: '7012345', nome: 'Contrato (7012345)', campos: ['valor'] }],
+      origens_sei: { valor: { numero_sei: '7012345', nome: 'Contrato', trecho: 'R$ 10' } },
+      campos_editados: ['valor'],
+    }],
+    filaA: [{ id: 'f' }],
+    filaB: [{ id: 'g' }],
   });
   const c = db.contratos[0];
   assert.equal(c.numero_processo, 'P-9');
@@ -22,28 +28,32 @@ test('version 1 data is migrated without losing fields', () => {
   assert.equal(c.contatos.outros, 'a@b.com');
   assert.equal(c.objeto_aditado[0].resumo, 'TA 1');
   assert.equal(c.log_auditoria.length, 1);
-  assert.ok(db.filaA[0].etapas.publicacao.concluida && db.filaA[0].pad.envio_selecao.concluido && db.filaB[0].pad.aval_juridico.concluido);
+  assert.equal(c.documentos_sei[0].numero_sei, '7012345');
+  assert.equal(c.origens_sei.valor.numero_sei, '7012345');
+  assert.deepEqual(c.campos_editados, ['valor']);
+  assert.equal('filaA' in db, false);
+  assert.equal('filaB' in db, false);
   assert.deepEqual(sanearBanco(structuredClone(db)), db);
 });
 
 test('hostile or broken backups do not break the database', () => {
   assert.throws(() => sanearBanco([]), /inválido/);
   assert.throws(() => sanearBanco({ versao: 99, contratos: [] }), /mais nova/);
-  const db = sanearBanco(JSON.parse('{"contratos":[{"id":{},"valor":"abc","status":"x","termino_vigencia":"2026-99-99","log_auditoria":"x","contatos":[],"__proto__":{"p":1}},null,5],"filaA":[{"etapas":[],"pad":{"x":1},"atestado":null}],"filaB":"x"}'));
+  const db = sanearBanco(JSON.parse('{"contratos":[{"id":{},"valor":"abc","status":"x","termino_vigencia":"2026-99-99","log_auditoria":"x","contatos":[],"origens_sei":{"__proto__":{"p":1}},"__proto__":{"p":1}},null,5]}'));
   assert.equal(db.contratos.length, 1);
   const c = db.contratos[0];
   assert.deepEqual([c.valor, c.status, c.termino_vigencia, c.log_auditoria], ['', 'Vigente', '', []]);
   assert.equal({}.p, undefined);
-  assert.equal(db.filaA[0].atestado.status, 'Pendente');
 });
 
-test('RF08: the log survives edits and imports', () => {
+test('audit log, sectors and expense catalog survive edits and imports', () => {
   const atual = { ...dbVazio(), contratos: [novoContrato({ id: 'a', valor: 2, log_auditoria: [log('valor')] }), novoContrato({ id: 'b' })] };
   const antigo = { ...dbVazio(), contratos: [novoContrato({ id: 'a', valor: 1 }), novoContrato({ id: 'c' })] };
-  atual.config = sanearAjustes({ setores: [{ sigla: 'A' }] });
-  antigo.config = sanearAjustes({ setores: [{ sigla: 'B' }] });
+  atual.config = sanearAjustes({ setores: [{ sigla: 'A' }], naturezas: [{ codigo: '3.3.90.39', descricao: 'PJ' }] });
+  antigo.config = sanearAjustes({ setores: [{ sigla: 'B' }], naturezas: [{ codigo: '4.4.90.52', descricao: 'Equip' }] });
   const r = mesclarBanco(atual, antigo);
   assert.deepEqual(r.config.setores.map((s) => s.sigla), ['A', 'B']);
+  assert.deepEqual(r.config.naturezas.map((n) => n.codigo), ['3.3.90.39', '4.4.90.52']);
   assert.deepEqual(r.contratos.map((c) => c.id), ['a', 'b', 'c']);
   assert.equal(r.contratos[0].valor, 1);
   assert.doesNotThrow(() => garantirLogImutavel(atual, r));
@@ -51,7 +61,7 @@ test('RF08: the log survives edits and imports', () => {
   assert.throws(() => garantirLogImutavel(atual, dbVazio()), /trilha de auditoria/);
 });
 
-test('RF09.1: 24 columns, no formula injection, decimal comma', () => {
+test('24 columns, no formula injection, decimal comma', () => {
   const linhas = linhasInventario([novoContrato({ numero_contrato: '1/2026', valor: 1234.5, data_celebracao: '2026-01-10' })]);
   assert.deepEqual(linhas.map((l) => l.length), [24, 24]);
   assert.equal(csvEscape('=HYPERLINK("x")'), '"\'=HYPERLINK(""x"")"');
@@ -65,7 +75,7 @@ test('xlsx is a well-formed zip', async () => {
   assert.equal(new DataView(bytes.buffer).getUint32(bytes.length - 22, true), 0x06054b50);
 });
 
-test('RF09.3: recipients and encoded subject', () => {
+test('recipients and encoded subject', () => {
   const c = novoContrato({ numero_contrato: '1/2026', contatos: { gestor: { email: 'g@x.gov.br' }, outros: 'preposto@y.com?bcc=z' } });
   const m = montarEmail({ tipo: 'D-30', dias: 20 }, c);
   assert.deepEqual(m.para, ['g@x.gov.br', 'preposto@y.com']);

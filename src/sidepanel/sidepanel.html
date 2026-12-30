@@ -2,23 +2,27 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <title>AC/DC — Assistente Cooperativo De Contratos</title>
+  <title>AC/DC — Contratos SEI</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
-  <header>
-    <strong>AC/DC</strong>
-    <span id="sessao"></span>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">AC</div>
+      <div class="brand-texto">
+        <strong>AC/DC</strong>
+        <span class="brand-sub">Contratos · SEI</span>
+      </div>
+    </div>
+    <span id="sessao" class="sessao-pill"></span>
   </header>
   <nav id="abas" aria-label="Telas">
-    <button data-aba="alertas">Alertas</button>
-    <button data-aba="novos">Novos</button>
-    <button data-aba="inventario">Inventário</button>
-    <button data-aba="filaA" title="Fila A: novas contratações">Fila A</button>
-    <button data-aba="filaB" title="Fila B: renovações">Fila B</button>
-    <button data-aba="dados">Dados</button>
-    <button data-aba="ajustes">Ajustes</button>
+    <button type="button" data-aba="alertas">Alertas<span class="tab-badge" hidden></span></button>
+    <button type="button" data-aba="inventario">Inventário<span class="tab-badge" hidden></span></button>
+    <button type="button" data-aba="dados">Dados</button>
+    <button type="button" data-aba="ajustes">Ajustes</button>
   </nav>
+  <div id="extracao-status"></div>
   <div id="aviso" role="status" aria-live="polite"></div>
   <main id="conteudo"></main>
   <script type="module" src="sidepanel.js"></script>

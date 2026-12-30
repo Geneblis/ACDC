@@ -1,57 +1,72 @@
-// Side panel UI for AC/DC (Cooper!). Plain ES modules, no build step.
+// Side panel UI for AC/DC. Plain ES modules, no build step.
+// 4 tabs: Alertas, Inventário, Dados, Ajustes.
+// Strictly read-only in SEI; nothing is saved to IndexedDB without line-by-line user confirmation.
 
 import {
   carregar, atualizar, apagarTudo, gravarItem, lerItem, onMudanca,
 } from '../lib/storage.js';
 import { sanearBanco, mesclarBanco } from '../lib/banco.js';
-import { CFG, lerSetor, sanearAjustes } from '../lib/config.js';
 import {
-  STATUS, DOC_STATUS, CAMPOS_INVENTARIO, PAPEIS_CONTATO, tiposVigencia, rotulo,
+  CFG, lerSetor, lerNatureza, sanearAjustes, SETORES_PADRAO_AGE, NATUREZAS_PADRAO_AGE,
+} from '../lib/config.js';
+import {
+  STATUS, CAMPOS_INVENTARIO, PAPEIS_CONTATO, tiposVigencia, rotulo,
 } from '../lib/constants.js';
 import {
-  calcAlerta, listarPendencias, avaliarRenovacao, podeMarcarPasso, podeConcluirEtapa, docVencido, cicloAtual, vigenciaAcumulada,
+  calcAlerta, listarPendencias, avaliarRenovacao, cicloAtual, vigenciaAcumulada,
 } from '../lib/rulesEngine.js';
 import {
-  novoContrato, validarContrato, salvarContrato, aplicarAditivo, camposFaltantes, novaFilaA, novaFilaB, filaADoContrato,
-  promoverFilaA, podeConcluirRenovacao, progresso, tratarDocumento, lerNaturezas, textoNaturezas, textoAditados, textoContatos,
+  novoContrato, validarContrato, salvarContrato, aplicarAditivo, camposFaltantes,
+  aplicarRevisaoConfirmada, tratarDocumento, lerNaturezas, textoNaturezas, textoAditados, textoContatos,
 } from '../lib/contratos.js';
 import {
-  linhasInventario, linhasFilaA, linhasFilaB, paraCSV, baixar, montarEmail, mailtoUrl,
+  linhasInventario, paraCSV, baixar, montarEmail, mailtoUrl,
 } from '../lib/exportar.js';
 import { gerarXlsx } from '../lib/xlsx.js';
-import { formatBR, todayISO } from '../lib/dates.js';
+import { calcTermino, formatBR, parseISO, todayISO } from '../lib/dates.js';
 import { formatCNPJ, isValidCNPJ, onlyDigits } from '../lib/cnpj.js';
-import { extrairCamposContrato, extrairValidade, textoRecebimento } from '../lib/extractors.js';
-import { textoDoPdf } from '../lib/pdf.js';
-import { descrever, ehNovo, vistosVazio } from '../lib/novos.js';
-import { reconhecerSetor, semAcento, textoDoSetor } from '../lib/setores.js';
 import {
-  h, botao, campo, selectEl, sugestao, secao, escolherArquivo,
+  CATEGORIAS_DOC, extrairCandidatosDocumento, extrairNumeroSeiDoc, textoRecebimento,
+} from '../lib/extractors.js';
+import { textoDoPdfPaginas } from '../lib/pdf.js';
+import { descrever, ehNovo, vistosVazio } from '../lib/novos.js';
+import { contemTermo, reconhecerSetor, semAcento, textoDoSetor } from '../lib/setores.js';
+import {
+  h, botao, campo, selectEl, sugestao, secao, escolherArquivo, pilula, barraProgresso, kpiCard,
 } from './ui.js';
 
 const conteudo = document.getElementById('conteudo');
 const filtros = { busca: '', status: '', setor: '', gestor: '', alerta: '', modalidade: '' };
 let abaAtual = 'alertas';
 let editando = null; // null = list, 'novo' = new, id = edit
-let rascunho = {}; // typed or extracted values not saved yet
-let extracao = null; // { campos: { chave: { valor, trecho } } }
-let expandido = null; // open queue record
-let mostrarTodos = false;
-let sujo = false; // the user is typing: do not redraw because of background changes
+let rascunho = {};
+let sujo = false;
+let setorEditado = null;
+
+// Transient in-memory state (never persisted to IndexedDB / storage).
+let revisao = null; // { numero, idProc, targetId, documentos: [], prorrogacoes: [], campos: [], avisos: [], stats: {} }
+let progressoVarredura = null; // { atual, total, label, numero }
+let cancelarVarredura = false;
+let varrendo = false;
+let escopoAnalise = 'relevantes';
+let expandirPastasOpt = true;
 
 const sessao = async (k) => (await chrome.storage.session.get(k))[k];
 const usuarioSei = async () => (await sessao('sessaoSei'))?.usuario || 'desconhecido';
 const comNorma = (r) => [r.motivo, r.norma].filter(Boolean).join(' ');
+const fmtBRL = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? '' : Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+const unicos = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
+const unicosNaOrdem = (xs) => [...new Set(xs)];
 
 let timerAviso;
 function avisar(tipo, texto) {
   const caixa = document.getElementById('aviso');
+  if (!caixa) return;
   caixa.replaceChildren(h('div', { className: `msg ${tipo}` }, texto));
   clearTimeout(timerAviso);
-  if (tipo === 'ok') timerAviso = setTimeout(() => caixa.replaceChildren(), 6000);
+  if (tipo === 'ok') timerAviso = setTimeout(() => caixa.replaceChildren(), 5000);
 }
 
-// Runs an action and shows any failure instead of losing it.
 const tentar = (fn) => async (...args) => {
   try { await fn(...args); } catch (e) { avisar('erro', e.message); }
 };
@@ -64,16 +79,16 @@ function trocarAba(aba) {
 function fecharForm() {
   editando = null;
   rascunho = {};
-  extracao = null;
 }
 
 function abrirContrato(id) {
   fecharForm();
+  revisao = null;
   editando = id;
   return trocarAba('inventario');
 }
 
-// ---- SEI: navigation (RF03) and reading of the open screen (RF03.6) --------------------------------
+// ---- SEI: navigation & strict single-process tab targeting ----------------------------------------
 
 const irPara = tentar(async (destino, numero) => {
   const processos = await sessao('processos') || [];
@@ -85,15 +100,14 @@ const irPara = tentar(async (destino, numero) => {
 });
 
 function botoesSei(numero) {
-  const props = numero ? {} : { disabled: true, title: 'Informe o nº SEI no cadastro para habilitar.' };
+  const props = numero ? {} : { disabled: true, title: 'Informe o nº SEI' };
   return h('div', { className: 'card-acoes' },
     botao('Abrir processo', () => irPara('processo', numero), 'mini', props),
     botao('Andamentos', () => irPara('andamentos', numero), 'mini', props),
     botao('Dados do processo', () => irPara('dados', numero), 'mini', props),
-    botao('Contrato / último aditivo', () => irPara('contrato', numero), 'mini', props));
+    botao('Contrato / aditivo', () => irPara('contrato', numero), 'mini', props));
 }
 
-// Document reference: SEI number (always works) or an address of the recognized SEI.
 const abrirDocumento = tentar(async (ref) => {
   const valor = String(ref || '').trim();
   if (/^https:/i.test(valor)) {
@@ -103,86 +117,489 @@ const abrirDocumento = tentar(async (ref) => {
     return;
   }
   const numero = /\((\d{4,})\)\s*$/.exec(valor)?.[1] || /^[\d.\-/]{4,}$/.exec(valor)?.[0];
-  if (!numero) throw new Error('Informe o nº do documento no SEI.');
+  if (!numero) throw new Error('Informe o nº SEI do documento.');
   await irPara('documento', numero);
 });
 
 const botaoDocumento = (ref) => botao('Abrir no SEI', () => abrirDocumento(ref), 'mini', { disabled: !ref });
 
-async function lerTelaSei(tabId) {
+const pillSei = (numeroSei, nome = '') => {
+  if (!numeroSei) return null;
+  return h('button', {
+    type: 'button',
+    className: 'sei-pill',
+    title: nome ? `Abrir ${nome} (N° SEI ${numeroSei})` : `Abrir N° SEI ${numeroSei}`,
+    onclick: () => abrirDocumento(numeroSei),
+  }, `N° SEI ${numeroSei}`);
+};
+
+async function acharAbaSei(tabIdPref) {
   const [ativa] = await chrome.tabs.query({ active: true, currentWindow: true });
-  for (const id of new Set([tabId, ativa?.id, await sessao('abaSei')])) {
-    if (!id) continue;
-    const r = await chrome.tabs.sendMessage(id, { tipo: 'LER_TELA' }).catch(() => null);
-    if (!r?.ok) continue;
-    if (r.erroPdf) throw new Error(r.erroPdf);
-    if (!r.pdf) return r;
-    avisar('aviso', 'Lendo o PDF...');
-    const texto = await textoDoPdf(r.pdf).catch(() => { throw new Error('Não foi possível ler este PDF.'); });
-    if (texto.length < 20) throw new Error('Este PDF é uma imagem digitalizada, sem texto para ler. Preencha os campos manualmente.');
-    return { ...r, texto };
-  }
-  throw new Error('Abra no SEI a tela que deseja ler e tente de novo.');
+  const proc = await sessao('processoAberto');
+  const ids = [...new Set([tabIdPref, proc?.tabId, ativa?.id, await sessao('abaSei')].filter(Boolean))];
+  return ids;
 }
 
-const extrairDaTela = tentar(async (tabId) => {
-  const tela = await lerTelaSei(tabId);
-  const campos = extrairCamposContrato(tela.texto);
-  if (tela.numero) campos.sei = { valor: tela.numero, trecho: 'Número do processo aberto no SEI.' };
-  const setor = reconhecerSetor(tela.texto);
-  if (setor) campos.setor_responsavel = { valor: setor.sigla, trecho: `"${setor.sigla}" ou um termo desse setor aparece no texto.` };
-  if (!Object.keys(campos).length) throw new Error('Nenhum campo de contrato foi encontrado nesta tela.');
-  if (!editando) {
-    const db = await carregar();
-    const existente = tela.numero && db.contratos.find((c) => onlyDigits(c.sei) === onlyDigits(tela.numero));
-    editando = existente?.id || 'novo';
-  } else {
-    const aberto = editando !== 'novo' && (await carregar()).contratos.find((c) => c.id === editando);
-    if (aberto?.sei && tela.numero && onlyDigits(aberto.sei) !== onlyDigits(tela.numero)) {
-      throw new Error(`A tela do SEI é de outro processo (${tela.numero}). Feche este contrato ou abra o processo certo.`);
-    }
-    guardarRascunho();
+async function enviarAbaSei(msg, tabIdPref) {
+  const ids = await acharAbaSei(tabIdPref);
+  for (const id of ids) {
+    const r = await chrome.tabs.sendMessage(id, msg).catch(() => null);
+    if (r) return { ...r, tabId: id };
   }
-  extracao = { campos };
-  avisar('ok', 'Confira os valores encontrados antes de usar.');
+  return null;
+}
+
+// ---- Transient extraction & candidate collection (RAM only) ---------------------------------------
+
+function renderProgresso() {
+  const caixa = document.getElementById('extracao-status');
+  if (!caixa) return;
+  if (!progressoVarredura) { caixa.replaceChildren(); return; }
+  const { atual, total, label, numero } = progressoVarredura;
+  caixa.replaceChildren(
+    h('div', { className: 'extracao-banner' },
+      h('div', { className: 'card-topo' },
+        h('strong', {}, `Lendo ${atual}/${total}`),
+        botao('Parar', () => { cancelarVarredura = true; }, 'mini perigo')),
+      h('div', { className: 'meta' }, [numero, label].filter(Boolean).join(' · ')),
+      barraProgresso(atual, total, 'azul')));
+}
+
+async function criarRevisaoBase(numero, idProc, db) {
+  const numDig = onlyDigits(numero);
+  const existente = (editando && editando !== 'novo' && db.contratos.find((c) => c.id === editando))
+    || (numDig && db.contratos.find((c) => onlyDigits(c.sei) === numDig))
+    || null;
+  return {
+    numero: numero || '',
+    idProc: idProc || '',
+    targetId: existente ? existente.id : 'novo',
+    documentos: [],
+    prorrogacoes: [],
+    campos: [],
+    avisos: [],
+    stats: { docsLidos: 0, pdfsLidos: 0, ignorados: 0 },
+  };
+}
+
+function adicionarCandidatoCampo(rev, cand, contratoAlvo) {
+  const valNorm = typeof cand.valor === 'object' ? JSON.stringify(cand.valor) : String(cand.valor ?? '').trim();
+  if (!valNorm) return;
+  const dup = rev.campos.some((x) => x.key === cand.key && (typeof x.valor === 'object' ? JSON.stringify(x.valor) : String(x.valor ?? '').trim()) === valNorm);
+  if (dup) return;
+  const primeiroDesseCampo = !rev.campos.some((x) => x.key === cand.key);
+  const editadoManual = contratoAlvo?.campos_editados?.includes(cand.key);
+  rev.campos.push({
+    ...cand,
+    id: `${cand.key}-${rev.campos.length}`,
+    // Scalar fields auto-check only the first distinct candidate if not previously manually edited.
+    selecionado: (['naturezas_despesa', 'contatos'].includes(cand.key) || primeiroDesseCampo) && !editadoManual,
+  });
+}
+
+function adicionarProrrogacao(rev, p) {
+  const chave = `${p.inicio}|${p.termino}|${p.meses}|${p.ta}|${p.numero_sei}`;
+  if (rev.prorrogacoes.some((x) => `${x.inicio}|${x.termino}|${x.meses}|${x.ta}|${x.numero_sei}` === chave)) return;
+  rev.prorrogacoes.push({
+    ...p,
+    id: `prorr-${rev.prorrogacoes.length}`,
+    selecionado: true,
+    usarComoAtual: false,
+    resumo: p.nome_doc || p.tipo || 'Vigência / Prorrogação',
+  });
+}
+
+async function processarRespostaDocumento(rev, resp, contratoAlvo) {
+  const doc = resp.doc || {};
+  const numeroSei = doc.numero_sei || extrairNumeroSeiDoc(doc.nome || '');
+  const nomeDoc = doc.nome || 'Documento SEI';
+  const metaBase = { numero_sei: numeroSei, nome_doc: nomeDoc, pagina: null };
+  let categoria = 'Outro';
+
+  const processarTexto = (txt, pagina = null) => {
+    const ext = extrairCandidatosDocumento(txt, { ...metaBase, pagina });
+    if (categoria === 'Outro' && ext.categoria_sugerida) categoria = ext.categoria_sugerida;
+    if (rev.numero) {
+      adicionarCandidatoCampo(rev, { key: 'sei', valor: rev.numero, numero_sei: '', nome_doc: 'Processo SEI', pagina: null, trecho: 'Número do processo aberto no SEI.' }, contratoAlvo);
+    }
+    const setor = reconhecerSetor(txt);
+    if (setor) {
+      adicionarCandidatoCampo(rev, { key: 'setor_responsavel', valor: setor.sigla, numero_sei: numeroSei, nome_doc: nomeDoc, pagina, trecho: `"${setor.sigla}" encontrado no documento.` }, contratoAlvo);
+    }
+    for (const cand of ext.campos) adicionarCandidatoCampo(rev, cand, contratoAlvo);
+    for (const p of ext.prorrogacoes) adicionarProrrogacao(rev, p);
+  };
+
+  if (resp.texto && resp.texto.trim().length > 10) {
+    processarTexto(resp.texto, null);
+  }
+  if (resp.erroPdf) {
+    rev.avisos.push(`${numeroSei ? `N° SEI ${numeroSei} — ` : ''}${nomeDoc}: ${resp.erroPdf}`);
+  }
+  if (resp.pdf) {
+    try {
+      const { paginas, totalPaginas, truncado } = await textoDoPdfPaginas(resp.pdf);
+      const comTexto = paginas.filter((p) => p.texto && p.texto.trim().length >= 15);
+      if (!comTexto.length) {
+        rev.avisos.push(`${numeroSei ? `N° SEI ${numeroSei} — ` : ''}${nomeDoc}: PDF digitalizado (imagem sem texto). Preencha manualmente.`);
+      } else {
+        rev.stats.pdfsLidos++;
+        for (const p of comTexto) processarTexto(p.texto, p.pagina);
+        if (truncado) rev.avisos.push(`${numeroSei ? `N° SEI ${numeroSei} — ` : ''}${nomeDoc}: lidas 200 de ${totalPaginas} páginas.`);
+      }
+    } catch {
+      rev.avisos.push(`${numeroSei ? `N° SEI ${numeroSei} — ` : ''}${nomeDoc}: falha ao decodificar PDF localmente.`);
+    }
+  }
+
+  rev.stats.docsLidos++;
+  if (doc.id !== 'dados' && doc.id !== 'andamentos') {
+    const ch = doc.id || numeroSei || nomeDoc;
+    if (!rev.documentos.some((d) => (d.id || d.numero_sei || d.nome) === ch)) {
+      rev.documentos.push({ id: doc.id || '', numero_sei: numeroSei, nome: nomeDoc, categoria });
+    }
+  }
+}
+
+function sugerirVigenciaAtual(rev) {
+  if (!rev.prorrogacoes.length) return;
+  if (rev.prorrogacoes.some((p) => p.usarComoAtual)) return;
+  // Pick the entry with the latest end date (if any), else the last found amendment.
+  const comTermino = rev.prorrogacoes.filter((p) => p.termino).sort((a, b) => b.termino.localeCompare(a.termino));
+  const escolhido = comTermino[0] || rev.prorrogacoes.at(-1);
+  if (escolhido) escolhido.usarComoAtual = true;
+}
+
+const extrairTelaIndividual = tentar(async (tabId) => {
+  if (varrendo) return;
+  avisar('aviso', 'Lendo apenas a tela aberta no SEI...');
+  const resp = await enviarAbaSei({ tipo: 'LER_TELA' }, tabId);
+  if (!resp?.ok) throw new Error(resp?.erro || 'Abra um documento ou PDF no SEI e tente de novo.');
+  const db = await carregar();
+  const rev = await criarRevisaoBase(resp.numero, resp.idProc, db);
+  const contratoAlvo = rev.targetId !== 'novo' ? db.contratos.find((c) => c.id === rev.targetId) : null;
+  await processarRespostaDocumento(rev, resp, contratoAlvo);
+  sugerirVigenciaAtual(rev);
+  revisao = rev;
+  avisar('ok', 'Confira cada linha antes de salvar no Inventário.');
   await trocarAba('inventario');
-  scrollTo(0, 0);
+  scrollTo?.(0, 0);
 });
 
-// ---- Alerts (RF02.2) -------------------------------------------------------------------------------
+const analisarProcessoAberto = tentar(async (tabIdPref) => {
+  if (varrendo) return;
+  const proc = await sessao('processoAberto');
+  const db = await carregar();
+  const intervalo = Math.max(800, Number(CFG.extracao?.intervalo_ms) || 1500);
+  varrendo = true;
+  cancelarVarredura = false;
+  try {
+    progressoVarredura = { atual: 0, total: 1, label: 'Mapeando árvore do processo...', numero: proc?.numero || '' };
+    renderProgresso();
 
-const NOMES_ALERTA = { DOC_VENCIDO: 'DOCUMENTO VENCIDO', DOC_PENDENTE: 'DOCUMENTOS PENDENTES', NOVO_DOC: 'NOVO DOCUMENTO' };
+    const lista = await enviarAbaSei({
+      tipo: 'LISTAR_ARVORE',
+      idProcEsperado: proc?.idProc || '',
+      expandirPastas: expandirPastasOpt,
+    }, tabIdPref);
+    if (!lista?.ok) throw new Error(lista?.erro || 'Abra um processo no SEI para analisar.');
+
+    const rev = await criarRevisaoBase(lista.numero, lista.idProc, db);
+    const contratoAlvo = rev.targetId !== 'novo' ? db.contratos.find((c) => c.id === rev.targetId) : null;
+    if (lista.pastasFechadasRestantes > 0) {
+      rev.avisos.push(`${lista.pastasFechadasRestantes} pasta(s) fechada(s) ainda não foram expandidas.`);
+    }
+
+    const docsFiltrados = escopoAnalise === 'todos'
+      ? lista.docs
+      : lista.docs.filter((d) => contemTermo(d.nome, CFG.termos.docs_relevantes) && !contemTermo(d.nome, ['minuta']));
+    rev.stats.ignorados = lista.docs.length - docsFiltrados.length;
+
+    const passos = [
+      { tipo: 'dados', nome: 'Dados do Processo', numero_sei: '' },
+      { tipo: 'andamentos', nome: 'Consultar Andamento', numero_sei: '' },
+      ...docsFiltrados.map((d) => ({ tipo: 'doc', id: d.id, nome: d.nome, numero_sei: d.numero_sei })),
+    ];
+
+    for (let i = 0; i < passos.length; i++) {
+      if (cancelarVarredura) {
+        rev.avisos.push(`Análise interrompida pelo usuário (${i}/${passos.length}).`);
+        break;
+      }
+      const passo = passos[i];
+      progressoVarredura = {
+        atual: i + 1,
+        total: passos.length,
+        label: passo.numero_sei ? `N° SEI ${passo.numero_sei} — ${passo.nome}` : passo.nome,
+        numero: lista.numero,
+      };
+      renderProgresso();
+
+      const resp = await enviarAbaSei({ tipo: 'LER_PASSO_PROCESSO', idProcEsperado: lista.idProc, passo }, lista.tabId);
+      if (!resp?.ok) {
+        rev.avisos.push(resp?.erro || 'Falha de comunicação com o SEI.');
+        break;
+      }
+      if (!resp.pulado) await processarRespostaDocumento(rev, resp, contratoAlvo);
+      if (i < passos.length - 1 && !cancelarVarredura) {
+        await new Promise((ok) => { setTimeout(ok, intervalo); });
+      }
+    }
+
+    sugerirVigenciaAtual(rev);
+    revisao = rev;
+    avisar(rev.avisos.length ? 'aviso' : 'ok', `Análise pronta: ${rev.stats.docsLidos} doc(s) lido(s), ${rev.stats.pdfsLidos} PDF(s). Revise linha por linha.`);
+    await trocarAba('inventario');
+    scrollTo?.(0, 0);
+  } finally {
+    varrendo = false;
+    cancelarVarredura = false;
+    progressoVarredura = null;
+    renderProgresso();
+  }
+});
+
+// ---- Passive open-process bar ---------------------------------------------------------------------
+
+async function cardProcessoAberto() {
+  const proc = await sessao('processoAberto');
+  if (!proc?.numero) return null;
+  const selEscopo = h('select', {
+    onchange: (e) => { escopoAnalise = e.target.value; },
+    attrs: { 'aria-label': 'Escopo da análise' },
+  },
+  h('option', { value: 'relevantes', selected: escopoAnalise === 'relevantes' }, 'Contratos, Aditivos, Vigência e DDO'),
+  h('option', { value: 'todos', selected: escopoAnalise === 'todos' }, 'Todos os documentos do processo'));
+
+  return h('div', { className: 'proc-card' },
+    h('div', { className: 'card-topo' },
+      h('strong', {}, 'Processo aberto no SEI'),
+      pillSei(proc.numero, 'Processo SEI')),
+    h('div', { className: 'meta-pills' },
+      pilula(`${proc.totalDocs} doc(s) visíveis`, 'azul'),
+      proc.totalPastasFechadas > 0 && pilula(`${proc.totalPastasFechadas} pasta(s) fechada(s)`, 'amarelo')),
+    h('div', { className: 'proc-controles' },
+      selEscopo,
+      h('label', { className: 'check-row' },
+        h('input', { type: 'checkbox', checked: expandirPastasOpt, onchange: (e) => { expandirPastasOpt = e.target.checked; } }),
+        h('span', { className: 'meta' }, 'Expandir pastas fechadas deste processo'))),
+    h('div', { className: 'card-acoes' },
+      botao('Analisar este processo', () => analisarProcessoAberto(proc.tabId), 'prim mini', { disabled: varrendo }),
+      botao('Extrair desta tela', () => extrairTelaIndividual(proc.tabId), 'mini', { disabled: varrendo })));
+}
+
+// ---- Line-by-line confirmation screen -------------------------------------------------------------
+
+const DATAS = ['data_celebracao', 'inicio_vigencia', 'termino_vigencia', 'data_publicacao'];
+const fmtValorRevisao = (k, v) => {
+  if (k === 'naturezas_despesa') return Array.isArray(v) ? textoNaturezas(v, '; ') : String(v ?? '');
+  if (k === 'ultimo_recebimento_sei') return textoRecebimento(v);
+  if (k === 'contatos') return typeof v === 'string' ? v : textoContatos(v, '; ');
+  if (k === 'valor' && v !== '') return fmtBRL(v);
+  return DATAS.includes(k) ? formatBR(v) : String(v ?? '');
+};
+
+function telaRevisao(db) {
+  const r = revisao;
+  const mesmoSei = db.contratos.filter((c) => onlyDigits(c.sei) === onlyDigits(r.numero) && onlyDigits(r.numero));
+  const contratoAlvo = r.targetId !== 'novo' ? db.contratos.find((c) => c.id === r.targetId) : null;
+
+  const selAlvo = h('select', {
+    onchange: (e) => { r.targetId = e.target.value; render(); },
+    attrs: { 'aria-label': 'Contrato de destino no Inventário' },
+  },
+  h('option', { value: 'novo', selected: r.targetId === 'novo' }, `+ Criar UM novo contrato (${r.numero || 'sem nº SEI'})`),
+  ...db.contratos.map((c) => h('option', { value: c.id, selected: r.targetId === c.id },
+    `${c.numero_contrato || c.sei || 'Sem nº'} — ${c.fornecedor || 'Fornecedor não informado'}`)));
+
+  const confirmar = tentar(async () => {
+    const base = r.targetId === 'novo' ? null : db.contratos.find((c) => c.id === r.targetId);
+    const selecao = {
+      campos: r.campos.filter((x) => x.selecionado),
+      prorrogacoes: r.prorrogacoes.filter((x) => x.selecionado),
+      documentos: r.documentos,
+    };
+    if (!selecao.campos.length && !selecao.prorrogacoes.length && !selecao.documentos.some((d) => d.categoria !== 'Ignorar')) {
+      avisar('aviso', 'Marque ao menos uma linha antes de salvar.');
+      return;
+    }
+    const usuario = await usuarioSei();
+    let salvoId = '';
+    await atualizar((d) => {
+      const idx = base ? d.contratos.findIndex((x) => x.id === base.id) : -1;
+      const atual = idx >= 0 ? d.contratos[idx] : null;
+      const novo = aplicarRevisaoConfirmada(atual, selecao, { usuario, motivo: 'Revisão extração SEI' });
+      const { erros } = validarContrato(novo, d.contratos);
+      if (erros.length) throw new Error(erros.join(' '));
+      salvoId = novo.id;
+      if (idx >= 0) d.contratos[idx] = novo;
+      else d.contratos.push(novo);
+      return d;
+    });
+    revisao = null;
+    editando = null;
+    avisar('ok', 'Dados confirmados salvos em um único contrato no Inventário.');
+    await abrirContrato(salvoId);
+  });
+
+  const descartar = () => {
+    revisao = null;
+    avisar('ok', 'Extração descartada da memória.');
+    render();
+  };
+
+  const blocoDestino = secao('1. Destino (apenas 1 contrato)',
+    mesmoSei.length > 1 && h('div', { className: 'msg aviso' }, `Existem ${mesmoSei.length} contratos com este mesmo N° SEI. Escolha qual atualizar abaixo.`),
+    campo('Agrupar tudo neste contrato:', selAlvo));
+
+  const blocoDocs = r.documentos.length > 0 && secao(`2. Categorização dos documentos (${r.documentos.length})`,
+    ...r.documentos.map((d) => h('div', { className: 'rev-row' },
+      h('div', { className: 'rev-topo' },
+        d.numero_sei ? pillSei(d.numero_sei, d.nome) : pilula('Tela SEI', 'neutro'),
+        h('span', { className: 'doc-nome' }, d.nome)),
+      h('div', { className: 'rev-ctrl' },
+        selectEl(CATEGORIAS_DOC, d.categoria, {
+          onchange: (e) => { d.categoria = e.target.value; },
+          attrs: { 'aria-label': `Categoria: ${d.nome}` },
+        }, null)))));
+
+  const blocoProrrogacoes = secao(`3. Vigências, Prorrogações e Aditivos (${r.prorrogacoes.length})`,
+    !r.prorrogacoes.length && h('p', { className: 'meta' }, 'Nenhuma vigência ou aditivo detectado automaticamente.'),
+    ...r.prorrogacoes.map((p) => h('div', { className: `rev-row${p.usarComoAtual ? ' rev-atual' : ''}` },
+      h('div', { className: 'rev-topo' },
+        h('label', { className: 'check-inline' },
+          h('input', { type: 'checkbox', checked: p.selecionado, onchange: (e) => { p.selecionado = e.target.checked; } }),
+          pilula(p.tipo || 'Vigência', /aditivo|prorroga/i.test(p.tipo) ? 'roxo' : 'azul'),
+          p.ta && h('strong', {}, p.ta)),
+        h('label', { className: 'check-inline meta' },
+          h('input', {
+            type: 'radio',
+            name: 'vigencia_atual',
+            checked: p.usarComoAtual,
+            onchange: () => {
+              r.prorrogacoes.forEach((x) => { x.usarComoAtual = x.id === p.id; });
+              p.selecionado = true;
+              render();
+            },
+          }),
+          'Vigente atual')),
+      h('div', { className: 'dupla' },
+        campo('TA / Ciclo', h('input', { type: 'text', value: p.ta || '', onchange: (e) => { p.ta = e.target.value.trim(); } })),
+        campo('Meses', h('input', { type: 'number', value: p.meses ?? '', onchange: (e) => { p.meses = e.target.value; } })),
+        campo('Início', h('input', { type: 'date', value: p.inicio || '', onchange: (e) => { p.inicio = e.target.value; } })),
+        campo('Término', h('input', { type: 'date', value: p.termino || '', onchange: (e) => { p.termino = e.target.value; } }))),
+      h('div', { className: 'meta-pills' },
+        p.numero_sei && pillSei(p.numero_sei, p.nome_doc),
+        p.pagina && pilula(`pág. ${p.pagina}`, 'neutro'),
+        p.valor !== '' && p.valor != null && pilula(fmtBRL(p.valor), 'neutro')),
+      p.trecho && h('q', { className: 'rev-trecho' }, p.trecho))));
+
+  const blocoCampos = secao(`4. Campos do Inventário (${r.campos.length})`,
+    !r.campos.length && h('p', { className: 'meta' }, 'Nenhum campo encontrado.'),
+    ...r.campos.map((item) => {
+      const atualVal = contratoAlvo ? fmtValorRevisao(item.key, contratoAlvo[item.key]) : '';
+      const editManual = contratoAlvo?.campos_editados?.includes(item.key);
+      const valInput = item.key === 'naturezas_despesa' || item.key === 'ultimo_recebimento_sei'
+        ? h('div', { className: 'meta' }, fmtValorRevisao(item.key, item.valor))
+        : h('input', {
+          type: DATAS.includes(item.key) ? 'date' : item.key === 'valor' || item.key === 'vigencia_meses' ? 'number' : 'text',
+          step: item.key === 'valor' ? '0.01' : undefined,
+          value: item.valor ?? '',
+          onchange: (e) => { item.valor = e.target.value.trim(); },
+        });
+      return h('div', { className: 'rev-row' },
+        h('div', { className: 'rev-topo' },
+          h('label', { className: 'check-inline' },
+            h('input', {
+              type: 'checkbox',
+              checked: item.selecionado,
+              onchange: (e) => {
+                item.selecionado = e.target.checked;
+                if (e.target.checked && !['naturezas_despesa', 'contatos'].includes(item.key)) {
+                  r.campos.forEach((other) => { if (other.key === item.key && other.id !== item.id) other.selecionado = false; });
+                  render();
+                }
+              },
+            }),
+            h('strong', {}, rotulo(item.key))),
+          editManual && pilula('Já editado', 'amarelo')),
+        valInput,
+        atualVal && h('div', { className: 'meta' }, `Atual no Inventário: ${atualVal}`),
+        h('div', { className: 'meta-pills' },
+          item.numero_sei && pillSei(item.numero_sei, item.nome_doc),
+          item.pagina && pilula(`pág. ${item.pagina}`, 'neutro'),
+          item.nome_doc && h('span', { className: 'meta' }, item.nome_doc)),
+        item.trecho && h('q', { className: 'rev-trecho' }, item.trecho));
+    }));
+
+  const blocoAvisos = r.avisos.length > 0 && secao(`Avisos de leitura (${r.avisos.length})`,
+    h('ul', { className: 'lista' }, ...r.avisos.map((a) => h('li', {}, a))));
+
+  return [
+    h('div', { className: 'card-topo form-topo' },
+      h('div', {},
+        h('strong', {}, 'Revisão linha por linha'),
+        h('div', { className: 'meta' }, `${r.stats.docsLidos} doc(s) · ${r.stats.pdfsLidos} PDF(s)${r.stats.ignorados ? ` · ${r.stats.ignorados} fora do escopo` : ''}`)),
+      botao('Descartar', descartar, 'mini perigo')),
+    blocoDestino,
+    blocoDocs,
+    blocoProrrogacoes,
+    blocoCampos,
+    blocoAvisos,
+    h('div', { className: 'card-acoes form-rodape' },
+      botao('Confirmar e salvar no Inventário', confirmar, 'prim'),
+      botao('Descartar tudo', descartar, 'perigo')),
+  ];
+}
+
+// ---- Alerts ----------------------------------------------------------------------------------------
+
+async function listarNovos() {
+  const vistos = await lerItem('vistos') || vistosVazio();
+  return (await sessao('processos') || []).filter((p) => ehNovo(p, vistos)).map(descrever);
+}
+
+const NOMES_ALERTA = { NOVO_DOC: 'NOVO DOCUMENTO' };
 
 async function telaAlertas(db) {
   const itens = listarPendencias(db);
-  const processos = await listarNovos();
-  const novos = processos.filter((p) => p.relacionado).length;
+  const novos = (await listarNovos()).filter((p) => p.relacionado);
+  const criticos = itens.filter((i) => ['VENCIDO', 'D-3', 'D-30'].includes(i.tipo)).length;
+  const atencao = itens.filter((i) => ['D-60', 'D-90'].includes(i.tipo)).length;
+  const novosDocs = itens.filter((i) => i.tipo === 'NOVO_DOC').length + novos.length;
+  const badgeTipo = (i) => (i.ultimoCiclo && i.dias >= 0 ? 'roxo' : i.gravidade <= 1 ? 'vermelho' : i.gravidade <= 2 ? 'laranja' : i.gravidade <= 5 ? 'amarelo' : 'azul');
+  const procCard = await cardProcessoAberto();
+
   return [
-    novos > 0 && h('div', { className: 'card g0' },
-      h('strong', {}, `${novos} processo(s) de contrato que você ainda não abriu`),
-      h('div', { className: 'card-acoes' }, botao('Ver novos', () => trocarAba('novos')))),
-    h('p', { className: itens.length ? 'meta' : 'vazio' }, itens.length ? `${itens.length} pendência(s), da mais grave para a menos grave.` : 'Nenhuma pendência no momento.'),
+    procCard,
+    h('div', { className: 'kpi-grid' },
+      kpiCard(criticos, 'Críticos / Venc.', criticos ? 'vermelho' : 'verde'),
+      kpiCard(atencao, 'D-90 / D-60', atencao ? 'amarelo' : 'neutro'),
+      kpiCard(novosDocs, 'Novos / SEI', novosDocs ? 'azul' : 'neutro')),
+    !itens.length && h('div', { className: 'empty-state' },
+      h('strong', {}, 'Nenhuma pendência'),
+      h('p', { className: 'meta' }, 'Sem contratos vencidos ou próximos ao prazo.')),
     ...itens.map((i) => {
       const c = db.contratos.find((x) => x.id === i.contrato_id) || {};
       const email = montarEmail(i, c);
-      const prazo = i.dias == null ? '' : i.dias < 0 ? `${-i.dias}d em atraso` : `${i.dias}d restante(s)`;
+      const prazo = i.dias == null ? '' : i.dias < 0 ? `${-i.dias}d em atraso` : i.dias === 0 ? 'vence hoje' : `${i.dias}d restante(s)`;
       return h('div', { className: `card g${i.gravidade}` },
         h('div', { className: 'card-topo' },
-          h('strong', {}, `${NOMES_ALERTA[i.tipo] || i.tipo} · ${i.numero_contrato || c.sei || '—'}`),
-          h('span', { className: 'meta' }, prazo)),
-        h('div', {}, i.fornecedor),
+          h('div', { className: 'card-titulo-wrap' },
+            pilula(NOMES_ALERTA[i.tipo] || i.tipo, badgeTipo(i)),
+            h('strong', {}, i.numero_contrato || c.sei || '—')),
+          prazo && h('span', { className: 'prazo-tag' }, prazo)),
+        h('div', { className: 'card-sub' }, i.fornecedor || 'Fornecedor não informado'),
+        c.sei && h('div', { className: 'meta-pills' }, pillSei(c.sei, 'Processo SEI')),
         i.doc_nome && h('div', { className: 'meta' }, i.doc_nome),
         i.ultimoCiclo && h('div', { className: 'meta' }, CFG.normas.RN04),
         h('div', { className: 'card-acoes' },
-          botao('Abrir contrato', () => abrirContrato(c.id)),
-          i.fila_id && botao('Abrir renovação', () => { expandido = i.fila_id; trocarAba('filaB'); }),
-          i.ultimoCiclo && botao('Planejar nova contratação', () => planejarNova(c)),
+          botao('Abrir contrato', () => abrirContrato(c.id), 'prim mini'),
           i.tipo === 'NOVO_DOC' && botaoDocumento(i.doc_nome),
           i.tipo === 'NOVO_DOC' && botao('Já registrei', tentar(async () => {
             await atualizar((d) => { tratarDocumento(d.contratos.find((x) => x.id === c.id), i.doc_id); });
             render();
           })),
-          i.doc_link && botaoDocumento(i.doc_link),
           h('a', { className: 'btn mini', href: mailtoUrl(email), target: '_blank' }, 'Gerar e-mail'),
           botao('Copiar texto', tentar(async () => {
             await navigator.clipboard.writeText(`Para: ${email.para.join('; ')}\nAssunto: ${email.assunto}\n\n${email.corpo}`);
@@ -190,76 +607,31 @@ async function telaAlertas(db) {
           }))),
         botoesSei(c.sei));
     }),
+    novos.length > 0 && h('details', { className: 'bloco' },
+      h('summary', { className: 'resumo-click' }, `Processos não abertos no SEI (${novos.length})`),
+      ...novos.map((p) => h('div', { className: `card ${p.vermelho ? 'g0' : 'g4'}` },
+        h('div', { className: 'card-topo' },
+          h('strong', {}, p.numero),
+          pilula(p.vermelho ? 'Não lido' : 'Não aberto', p.vermelho ? 'vermelho' : 'amarelo')),
+        h('div', { className: 'card-sub' }, p.especificacao || 'Sem especificação'),
+        h('div', { className: 'card-acoes' },
+          botao('Abrir no SEI', () => irPara('processo', p.numero), 'prim mini'),
+          botao('Marcar como analisado', tentar(async () => {
+            await navigator.locks.request('acdc-vistos', async () => {
+              const vistos = await lerItem('vistos') || vistosVazio();
+              vistos.ids[p.id] = { em: Date.now(), analisado: true };
+              await gravarItem('vistos', vistos);
+            });
+            render();
+          })))))),
   ];
 }
 
-// ---- New processes ---------------------------------------------------------------------------------
+// ---- Inventory -------------------------------------------------------------------------------------
 
-async function listarNovos() {
-  const vistos = await lerItem('vistos') || vistosVazio();
-  return (await sessao('processos') || []).filter((p) => ehNovo(p, vistos)).map(descrever);
-}
-
-async function telaNovos(db) {
-  const todos = await listarNovos();
-  const lista = todos.filter((p) => mostrarTodos || p.relacionado).sort((a, b) => b.vermelho - a.vermelho);
-  const leu = (await sessao('processos'))?.length;
-  return [
-    h('p', { className: 'meta' }, 'Processos do "Controle de Processos" que você ainda não abriu. A lista é lida quando você visita essa tela no SEI.'),
-    h('label', { className: 'check-row' },
-      h('input', { type: 'checkbox', checked: mostrarTodos, onchange: (e) => { mostrarTodos = e.target.checked; render(); } }),
-      h('span', {}, `Mostrar também os que não parecem de contrato (${todos.filter((p) => !p.relacionado).length})`)),
-    !lista.length && h('p', { className: 'vazio' }, leu ? 'Nenhum processo novo.' : 'Abra o "Controle de Processos" no SEI para começar.'),
-    ...lista.map((p) => h('div', { className: `card ${p.vermelho ? 'g0' : 'g4'}` },
-      h('div', { className: 'card-topo' },
-        h('strong', {}, p.numero),
-        h('span', { className: 'meta' }, p.vermelho ? 'Ninguém da unidade abriu' : 'Você ainda não abriu')),
-      h('div', {}, p.especificacao || 'Sem especificação'),
-      h('div', { className: 'meta' }, [p.tipo, p.setor && `Setor: ${p.setor}`].filter(Boolean).join(' · ')),
-      h('div', { className: 'card-acoes' },
-        botao('Abrir no SEI', () => irPara('processo', p.numero), 'prim mini'),
-        !db.filaA.some((r) => onlyDigits(r.sei) === onlyDigits(p.numero)) && botao('Pôr na Fila A', tentar(async () => {
-          const reg = novaFilaA({ sei: p.numero, objeto: p.especificacao, setor_responsavel: p.setor });
-          await atualizar((d) => { d.filaA.push(reg); });
-          expandido = reg.id;
-          await trocarAba('filaA');
-        })),
-        botao('Marcar como analisado', tentar(async () => {
-          await navigator.locks.request('acdc-vistos', async () => {
-            const vistos = await lerItem('vistos') || vistosVazio();
-            vistos.ids[p.id] = { em: Date.now(), analisado: true };
-            await gravarItem('vistos', vistos);
-          });
-          render();
-        }))))),
-  ];
-}
-
-// ---- Inventory (RF05) ------------------------------------------------------------------------------
-
-const unicos = (xs) => [...new Set(xs.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'pt-BR'));
 const setoresSugeridos = (db) => unicos([
   ...CFG.setores.map((s) => s.sigla),
-  ...db.contratos.map((c) => c.setor_responsavel), ...db.filaA.map((r) => r.setor_responsavel)]);
-
-const planejarNova = tentar(async (c) => {
-  const db = await carregar();
-  const aberto = db.filaA.find((r) => r.origem_contrato_id === c.id && !r.promovido_contrato_id);
-  const reg = aberto || filaADoContrato(c);
-  if (!aberto) await atualizar((d) => { d.filaA.push(reg); });
-  expandido = reg.id;
-  avisar('ok', aberto ? 'O planejamento já estava na Fila A.' : 'Planejamento de nova contratação aberto na Fila A.');
-  await trocarAba('filaA');
-});
-
-const iniciarRenovacao = tentar(async (c) => {
-  const db = await carregar();
-  const existente = db.filaB.find((r) => r.contrato_id === c.id && r.status === 'Em andamento');
-  const reg = existente || novaFilaB(c.id);
-  if (!existente) await atualizar((d) => { d.filaB.push(reg); });
-  expandido = reg.id;
-  await trocarAba('filaB');
-});
+  ...db.contratos.map((c) => c.setor_responsavel)]);
 
 function passaNosFiltros(c, codigo) {
   if (filtros.status && c.status !== filtros.status) return false;
@@ -270,6 +642,7 @@ function passaNosFiltros(c, codigo) {
   const texto = semAcento([
     c.numero_contrato, c.numero_processo, c.sei, onlyDigits(c.sei), c.fornecedor, c.cnpj, onlyDigits(c.cnpj), c.objeto, c.gestor, c.fiscal,
     c.observacoes, c.modalidade, c.status, textoDoSetor(c.setor_responsavel), textoNaturezas(c.naturezas_despesa),
+    ...(c.documentos_sei || []).map((d) => `${d.numero_sei} ${d.nome} ${d.categoria || ''}`),
   ].join(' '));
   return semAcento(filtros.busca).split(/\s+/).every((p) => texto.includes(p));
 }
@@ -279,29 +652,59 @@ function cartaoContrato(c) {
   const av = avaliarRenovacao(c);
   const faltam = camposFaltantes(c);
   const semRenovacao = ['RN01', 'RN04'].includes(av.regra);
+  const ciclo = cicloAtual(c);
+  const acum = vigenciaAcumulada(c);
+  const limite = CFG.vigencia.limite_meses;
+  const maxAdit = CFG.vigencia.max_aditivos;
+  const barraCor = semRenovacao ? 'roxo' : acum >= limite * 0.8 ? 'amarelo' : 'azul';
+  const prazoTxt = al.dias == null ? '' : al.dias < 0 ? `${-al.dias}d vencido` : `${al.dias}d`;
+  const docsCount = (c.documentos_sei || []).length;
+
   return h('div', { className: `card sem-${al.semaforo}` },
     h('div', { className: 'card-topo' },
-      h('strong', {}, c.numero_contrato || c.sei),
-      al.codigo && h('span', { className: `badge ${al.semaforo}` }, al.codigo)),
-    h('div', {}, c.fornecedor || 'Fornecedor não informado'),
-    h('div', { className: 'meta' }, [c.status, c.termino_vigencia && `Término: ${formatBR(c.termino_vigencia)}`, c.setor_responsavel].filter(Boolean).join(' · ')),
-    faltam.length > 0 && h('div', { className: 'meta', title: faltam.join(', ') }, `Cadastro incompleto: ${faltam.length} campo(s) obrigatório(s).`),
+      h('strong', {}, c.numero_contrato || c.sei || 'Sem número'),
+      h('div', { className: 'topo-badges' },
+        semRenovacao && pilula('5º Ano', 'roxo'),
+        al.codigo && h('span', { className: `badge ${al.semaforo}` }, al.codigo))),
+    h('div', { className: 'card-sub' }, c.fornecedor || 'Fornecedor não informado'),
+    h('div', { className: 'meta-pills' },
+      c.sei && pillSei(c.sei, 'Processo SEI'),
+      pilula(c.status, c.status === 'Em renovação' ? 'amarelo' : c.status === 'Vigente' ? 'verde' : 'neutro'),
+      c.setor_responsavel && pilula(c.setor_responsavel, 'azul'),
+      c.valor !== '' && c.valor != null && pilula(fmtBRL(c.valor), 'neutro'),
+      docsCount > 0 && pilula(`${docsCount} doc(s) SEI`, 'neutro'),
+      c.termino_vigencia && h('span', { className: 'meta' }, `Término: ${formatBR(c.termino_vigencia)}${prazoTxt ? ` (${prazoTxt})` : ''}`)),
+    c.data_celebracao && c.termino_vigencia && barraProgresso(
+      Math.min(acum, limite),
+      limite,
+      barraCor,
+      `Ciclo ${ciclo}/${maxAdit} · ${acum}/${limite} meses`,
+    ),
+    faltam.length > 0 && h('div', { className: 'meta aviso-inline', title: faltam.join(', ') }, `Faltam ${faltam.length} campo(s) obrigatório(s)`),
     h('div', { className: 'card-acoes' },
-      botao('Editar', () => abrirContrato(c.id)),
-      botao('Novo aditivo ordinário', () => iniciarRenovacao(c), 'mini', av.ok ? { title: 'Abre a renovação na Fila B' } : { disabled: true, title: comNorma(av) }),
-      semRenovacao && botao('Planejar nova contratação', () => planejarNova(c), 'mini', { title: CFG.normas.RN04 })),
-    semRenovacao && h('div', { className: 'meta' }, `${av.regra}: ${av.motivo}`),
+      botao('Editar', () => abrirContrato(c.id), 'prim mini')),
     botoesSei(c.sei));
 }
 
 async function telaInventario(db) {
+  if (revisao) return telaRevisao(db);
   if (editando) return telaContrato(db);
-  const alertas = new Map(db.contratos.map((c) => [c.id, calcAlerta(c).codigo]));
+  const procCard = await cardProcessoAberto();
+  const alertas = new Map(db.contratos.map((c) => [c.id, calcAlerta(c)]));
+  const total = db.contratos.length;
+  const vigentes = db.contratos.filter((c) => c.status === 'Vigente').length;
+  const emRenov = db.contratos.filter((c) => c.status === 'Em renovação').length;
+  const criticos = db.contratos.filter((c) => ['VENCIDO', 'D-3', 'D-30'].includes(alertas.get(c.id)?.codigo)).length;
+  const ultimoCiclo = db.contratos.filter((c) => alertas.get(c.id)?.ultimoCiclo).length;
+
   const lista = h('div');
   const desenhar = () => {
-    const achados = db.contratos.filter((c) => passaNosFiltros(c, alertas.get(c.id)));
+    const achados = db.contratos.filter((c) => passaNosFiltros(c, alertas.get(c.id)?.codigo));
     lista.replaceChildren(
-      h('p', { className: 'meta' }, `${achados.length} de ${db.contratos.length} contrato(s).`),
+      h('p', { className: 'meta' }, `${achados.length} de ${total} contrato(s)`),
+      !achados.length && h('div', { className: 'empty-state' },
+        h('strong', {}, total ? 'Nenhum resultado' : 'Inventário vazio'),
+        h('p', { className: 'meta' }, total ? 'Ajuste a busca ou filtros.' : 'Abra um processo no SEI e clique em "Analisar este processo" ou "Extrair desta tela".')),
       ...achados.map(cartaoContrato));
   };
   const filtro = (k, nome, opcoes) => selectEl(opcoes, filtros[k], {
@@ -309,24 +712,30 @@ async function telaInventario(db) {
   }, nome);
   desenhar();
   return [
+    procCard,
+    h('div', { className: 'kpi-grid kpi-5' },
+      kpiCard(total, 'Total', 'neutro', () => { filtros.status = ''; filtros.alerta = ''; render(); }),
+      kpiCard(vigentes, 'Vigentes', 'verde', () => { filtros.status = 'Vigente'; filtros.alerta = ''; render(); }),
+      kpiCard(emRenov, 'Renovação', 'amarelo', () => { filtros.status = 'Em renovação'; filtros.alerta = ''; render(); }),
+      kpiCard(criticos, 'Críticos', criticos ? 'vermelho' : 'neutro', () => { filtros.status = ''; filtros.alerta = criticos ? 'D-30' : ''; render(); }),
+      kpiCard(ultimoCiclo, '5º Ano', ultimoCiclo ? 'roxo' : 'neutro')),
     h('div', { className: 'filtros' },
       h('input', {
-        type: 'search', placeholder: 'Buscar contrato, SEI, fornecedor, setor...', value: filtros.busca,
+        type: 'search', placeholder: 'Buscar contrato, N° SEI, fornecedor, setor, doc...', value: filtros.busca,
         oninput: (e) => { filtros.busca = e.target.value; desenhar(); }, attrs: { 'aria-label': 'Buscar' },
       }),
       filtro('status', 'Status', STATUS),
       filtro('setor', 'Setor', unicos(db.contratos.map((c) => c.setor_responsavel))),
       filtro('gestor', 'Gestor', unicos(db.contratos.map((c) => c.gestor))),
-      filtro('alerta', 'Alerta', unicos([...alertas.values()])),
+      filtro('alerta', 'Alerta', unicos([...alertas.values()].map((a) => a.codigo))),
       filtro('modalidade', 'Modalidade', CFG.modalidades)),
     h('div', { className: 'barra' },
-      botao('+ Novo contrato', () => { fecharForm(); editando = 'novo'; render(); }, 'prim mini'),
-      botao('Extrair da tela do SEI', () => extrairDaTela(), 'mini')),
+      botao('Analisar este processo', () => analisarProcessoAberto(), 'prim mini'),
+      botao('Extrair desta tela', () => extrairTelaIndividual(), 'mini'),
+      botao('+ Novo contrato', () => { fecharForm(); editando = 'novo'; render(); }, 'mini')),
     lista,
   ];
 }
-
-const DATAS = ['data_celebracao', 'inicio_vigencia', 'termino_vigencia', 'data_publicacao'];
 
 function lerFormulario(form) {
   const fd = new FormData(form);
@@ -341,62 +750,81 @@ function lerFormulario(form) {
   return dados;
 }
 
-function guardarRascunho() {
-  const form = document.getElementById('form-contrato');
-  if (form) rascunho = { ...rascunho, ...lerFormulario(form) };
+function widgetNaturezas(iniciais = [], onChange = () => {}) {
+  let lista = Array.isArray(iniciais) ? iniciais.map((n) => ({ codigo: n.codigo || '', descricao: n.descricao || '' })) : [];
+  const hidden = h('textarea', { name: 'naturezas_despesa', hidden: true, value: textoNaturezas(lista) });
+  const chips = h('div', { className: 'nat-lista' });
+  const sincronizar = () => {
+    hidden.value = textoNaturezas(lista);
+    onChange(lista);
+    chips.replaceChildren(
+      !lista.length && h('span', { className: 'meta' }, 'Nenhuma natureza vinculada.'),
+      ...lista.map((n, idx) => h('div', { className: 'nat-chip' },
+        h('span', { className: 'nat-chip-txt' }, h('strong', {}, n.codigo || '—'), n.descricao ? ` — ${n.descricao}` : ''),
+        h('button', {
+          type: 'button',
+          className: 'nat-rem',
+          title: 'Remover natureza',
+          onclick: () => { lista = lista.filter((_, i) => i !== idx); sincronizar(); },
+        }, '×'))));
+  };
+  const codInput = h('input', { type: 'text', placeholder: 'Código (3.3.90.39)', maxLength: 40 });
+  const descInput = h('input', { type: 'text', placeholder: 'Descrição', maxLength: 200 });
+  const catOpts = CFG.naturezas.map((n) => [n.codigo, n.descricao].filter(Boolean).join(' - '));
+  const catalogo = catOpts.length > 0 && h('select', {
+    onchange: (e) => {
+      const idx = catOpts.indexOf(e.target.value);
+      if (idx < 0) return;
+      const item = CFG.naturezas[idx];
+      if (!lista.some((x) => x.codigo === item.codigo)) {
+        lista = [...lista, { codigo: item.codigo, descricao: item.descricao }];
+        sincronizar();
+      }
+      e.target.value = '';
+    },
+    attrs: { 'aria-label': 'Escolher do catálogo de naturezas' },
+  },
+  h('option', { value: '' }, 'Selecionar do catálogo...'),
+  ...catOpts.map((o) => h('option', { value: o }, o)));
+
+  const adicionar = () => {
+    const codigo = codInput.value.trim();
+    const descricao = descInput.value.trim();
+    if (!codigo && !descricao) return;
+    if (codigo && lista.some((x) => x.codigo === codigo)) { avisar('aviso', `A natureza ${codigo} já está vinculada.`); return; }
+    lista = [...lista, { codigo, descricao }];
+    codInput.value = '';
+    descInput.value = '';
+    sincronizar();
+  };
+
+  sincronizar();
+  return h('div', { className: 'nat-box' },
+    hidden,
+    chips,
+    catalogo,
+    h('div', { className: 'nat-add' }, codInput, descInput, botao('+ Vincular', adicionar, 'mini')));
 }
 
-const mostrarValor = (k, v) => {
-  if (k === 'naturezas_despesa') return textoNaturezas(v, '; ');
-  if (k === 'ultimo_recebimento_sei') return textoRecebimento(v);
-  if (k === 'contatos') return typeof v === 'string' ? v : textoContatos(v, '; ');
-  if (k === 'valor' && v !== '') return Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-  return DATAS.includes(k) ? formatBR(v) : String(v ?? '');
-};
-
-// RF04.4 — nothing is used without the user checking the value and the excerpt it came from.
-function cartaoExtracao(c) {
-  const linhas = Object.entries(extracao.campos)
-    .map(([k, r]) => ({ k, r, atual: mostrarValor(k, c[k]) }))
-    .filter(({ k, r, atual }) => mostrarValor(k, r.valor) !== atual);
-  const nomes = { ultimo_recebimento_sei: 'ÚLTIMO RECEBIMENTO NO SEI' };
-  const caixas = new Map();
-  return h('div', { className: 'card' },
-    h('strong', {}, 'Valores encontrados na tela do SEI'),
-    h('p', { className: 'meta' }, linhas.length ? 'Marque o que deseja usar. Nada é salvo antes de você clicar em Salvar.' : 'Os valores encontrados já estão no cadastro.'),
-    ...linhas.map(({ k, r, atual }) => {
-      const preenchido = atual && !(editando === 'novo' && ['vigencia_meses'].includes(k));
-      const cx = h('input', { type: 'checkbox', checked: !preenchido });
-      caixas.set(k, cx);
-      return h('label', { className: 'extraido' }, cx, h('span', {},
-        h('strong', {}, `${nomes[k] || rotulo(k)}: `), mostrarValor(k, r.valor),
-        atual && h('span', { className: 'meta' }, ` (atual: ${atual})`),
-        h('q', {}, r.trecho)));
-    }),
-    h('div', { className: 'card-acoes' },
-      linhas.length > 0 && botao('Usar os marcados', () => {
-        guardarRascunho();
-        for (const [k, cx] of caixas) {
-          if (!cx.checked) continue;
-          const { valor } = extracao.campos[k];
-          if (k === 'contatos') {
-            const outros = rascunho.contatos?.outros ?? c.contatos?.outros;
-            rascunho.contatos = { ...c.contatos, ...rascunho.contatos, outros: [outros, valor].filter(Boolean).join('; ') };
-          } else rascunho[k] = valor;
-        }
-        // A new period without an explicit end date recalculates it.
-        if (caixas.get('vigencia_meses')?.checked && !caixas.get('termino_vigencia')?.checked && editando === 'novo') rascunho.termino_vigencia = '';
-        extracao = null;
-        avisar('aviso', 'Valores copiados para o formulário. Confira e clique em Salvar.');
-        render();
-      }, 'prim mini'),
-      botao('Descartar', () => { guardarRascunho(); extracao = null; render(); })));
+function blocoDocumentosSei(c) {
+  const docs = c.documentos_sei || [];
+  if (!docs.length) return null;
+  return secao(`Documentos do processo (${docs.length})`,
+    ...docs.map((d) => h('div', { className: 'doc-sei-row' },
+      h('div', { className: 'card-topo' },
+        h('div', { className: 'doc-sei-titulo' },
+          d.numero_sei ? pillSei(d.numero_sei, d.nome) : pilula('Tela SEI', 'neutro'),
+          h('span', { className: 'doc-nome' }, d.nome || 'Documento')),
+        d.categoria && pilula(d.categoria, /aditivo|prorroga/i.test(d.categoria) ? 'roxo' : 'azul')),
+      d.campos?.length > 0 && h('div', { className: 'meta-pills' },
+        ...d.campos.map((k) => pilula(k === 'vigencia' ? 'Vigência' : rotulo(k), 'neutro'))))));
 }
 
 function telaContrato(db) {
   const existente = editando === 'novo' ? null : db.contratos.find((x) => x.id === editando);
   if (editando !== 'novo' && !existente) { fecharForm(); return telaInventario(db); }
   const c = { ...(existente || novoContrato()), ...rascunho };
+  const editadosSet = new Set(c.campos_editados || []);
 
   const form = h('form', {
     id: 'form-contrato',
@@ -407,7 +835,7 @@ function telaContrato(db) {
       const { erros, avisos } = validarContrato({ ...c, ...dados }, db.contratos);
       if (erros.length) { avisar('erro', erros.join(' ')); return; }
       const fd = new FormData(form);
-      const ctx = { usuario: await usuarioSei(), doc: String(fd.get('_doc') || '').trim(), motivo: String(fd.get('_motivo') || '') };
+      const ctx = { manual: true, usuario: await usuarioSei(), doc: String(fd.get('_doc') || '').trim(), motivo: String(fd.get('_motivo') || '') };
       await atualizar((d) => salvarContrato(d, dados, ctx));
       fecharForm();
       avisar(avisos.length ? 'aviso' : 'ok', avisos.length ? `Salvo. ${avisos.join(' ')}` : 'Contrato salvo.');
@@ -415,18 +843,76 @@ function telaContrato(db) {
     }),
   });
 
+  const medidorVigencia = h('div', { className: 'medidor-vigencia' });
+  const atualizarMedidor = () => {
+    const lerVal = (nome) => form.elements?.[nome]?.value ?? c[nome] ?? '';
+    const temp = {
+      ...c,
+      data_celebracao: lerVal('data_celebracao'),
+      inicio_vigencia: lerVal('inicio_vigencia') || lerVal('data_celebracao'),
+      vigencia_meses: Number(lerVal('vigencia_meses')) || CFG.vigencia.ciclo_meses,
+      tipo_vigencia: lerVal('tipo_vigencia') || c.tipo_vigencia,
+      termino_vigencia: lerVal('termino_vigencia'),
+      status: lerVal('status') || c.status,
+    };
+    if (!temp.termino_vigencia && parseISO(temp.inicio_vigencia) && temp.vigencia_meses > 0) {
+      temp.termino_vigencia = calcTermino(temp.inicio_vigencia, temp.vigencia_meses);
+    }
+    const a = calcAlerta(temp);
+    const av = avaliarRenovacao(temp);
+    const acum = vigenciaAcumulada(temp);
+    const limite = CFG.vigencia.limite_meses;
+    const ciclo = cicloAtual(temp);
+    const cor = acum > limite ? 'vermelho' : av.regra === 'RN04' || av.regra === 'RN01' ? 'roxo' : acum >= limite * 0.8 ? 'amarelo' : 'verde';
+    medidorVigencia.replaceChildren(
+      h('div', { className: 'card-topo' },
+        h('strong', {}, `Ciclo ${ciclo}/${CFG.vigencia.max_aditivos} · ${acum}/${limite}m`),
+        a.codigo && h('span', { className: `badge ${a.semaforo}` }, a.codigo)),
+      temp.termino_vigencia && h('div', { className: 'meta' }, `Término previsto: ${formatBR(temp.termino_vigencia)}`),
+      barraProgresso(Math.min(acum, limite), limite, cor),
+      acum > limite && h('div', { className: 'msg erro' }, `${av.motivo || 'Acima do limite.'}`),
+    );
+  };
+
+  const cnpjPill = h('span', { className: 'pill-inline' });
+  const atualizarCnpjPill = (val) => {
+    const d = onlyDigits(val);
+    if (!d) { cnpjPill.className = 'pill-inline'; cnpjPill.textContent = ''; return; }
+    const ok = isValidCNPJ(d);
+    cnpjPill.className = `pill pill-${ok ? 'verde' : 'vermelho'}`;
+    cnpjPill.textContent = ok ? '✓ válido' : '✗ inválido';
+  };
+  atualizarCnpjPill(c.cnpj);
+
+  const valorPill = h('span', { className: 'pill-inline meta' });
+  const atualizarValorPill = (val) => {
+    valorPill.textContent = val !== '' && val != null && Number.isFinite(Number(val)) ? ` ${fmtBRL(val)}` : '';
+  };
+  atualizarValorPill(c.valor);
+
   const controle = (k) => {
     const base = { name: k };
-    if (k === 'status') return selectEl(STATUS, c[k], base, null);
-    if (k === 'tipo_vigencia') return selectEl(tiposVigencia(), c[k], base, null);
+    if (k === 'status') return selectEl(STATUS, c[k], { ...base, onchange: atualizarMedidor }, null);
+    if (k === 'tipo_vigencia') return selectEl(tiposVigencia(), c[k], { ...base, onchange: atualizarMedidor }, null);
     if (k === 'setor_responsavel') return sugestao(setoresSugeridos(db), c[k], base);
     if (k === 'modalidade') return sugestao(CFG.modalidades, c[k], { ...base, placeholder: 'ex.: Pregão Eletrônico 12/2026' });
-    if (k === 'naturezas_despesa') return h('textarea', { ...base, value: textoNaturezas(c[k]), placeholder: 'Uma por linha: 3.3.90.39 - Serviços de terceiros' });
     if (['objeto', 'observacoes'].includes(k)) return h('textarea', { ...base, value: c[k] || '' });
-    if (DATAS.includes(k)) return h('input', { ...base, type: 'date', value: c[k] || '' });
-    if (k === 'valor') return h('input', { ...base, type: 'number', step: '0.01', min: 0, value: c[k] ?? '' });
-    if (k === 'vigencia_meses') return h('input', { ...base, type: 'number', min: 1, max: 600, value: c[k] ?? '' });
+    if (DATAS.includes(k)) return h('input', { ...base, type: 'date', value: c[k] || '', oninput: atualizarMedidor, onchange: atualizarMedidor });
+    if (k === 'valor') return h('input', { ...base, type: 'number', step: '0.01', min: 0, value: c[k] ?? '', oninput: (e) => atualizarValorPill(e.target.value) });
+    if (k === 'vigencia_meses') return h('input', { ...base, type: 'number', min: 1, max: 600, value: c[k] ?? '', oninput: atualizarMedidor, onchange: atualizarMedidor });
+    if (k === 'cnpj') return h('input', { ...base, type: 'text', value: c[k] || '', placeholder: '00.000.000/0001-00', oninput: (e) => atualizarCnpjPill(e.target.value) });
     return h('input', { ...base, type: 'text', value: c[k] || '' });
+  };
+
+  const extrasCampo = (f) => {
+    const orig = c.origens_sei?.[f.key];
+    const items = [];
+    if (f.auditado) items.push(pilula('Auditado', 'azul'));
+    if (editadosSet.has(f.key)) items.push(pilula('Manual', 'amarelo'));
+    if (orig?.numero_sei) items.push(pillSei(orig.numero_sei, orig.nome));
+    if (f.key === 'cnpj') items.push(cnpjPill);
+    if (f.key === 'valor') items.push(valorPill);
+    return items.length ? h('span', { className: 'inline-extras' }, ...items) : null;
   };
 
   const secoes = unicosNaOrdem(CAMPOS_INVENTARIO.map((f) => f.secao));
@@ -434,57 +920,109 @@ function telaContrato(db) {
     form.append(h('h3', { className: 'secao' }, s));
     for (const f of CAMPOS_INVENTARIO.filter((x) => x.secao === s)) {
       if (f.key === 'alerta') {
-        const a = calcAlerta(c);
-        form.append(h('p', { className: 'meta' }, `${rotulo('alerta')}: ${a.codigo || '—'} · Ciclo ${cicloAtual(c)} · ${vigenciaAcumulada(c)} de ${CFG.vigencia.limite_meses} meses acumulados`));
+        form.append(medidorVigencia);
       } else if (f.key === 'objeto_aditado') {
-        form.append(h('p', { className: 'meta' }, `${rotulo(f.key)}: ${textoAditados(c.objeto_aditado, ' | ') || 'nenhum registro'}`));
+        form.append(h('div', { className: 'campo-readonly' },
+          h('span', { className: 'campo-rotulo' }, rotulo(f.key)),
+          h('p', { className: 'meta' }, textoAditados(c.objeto_aditado, ' | ') || 'Nenhum registro')));
+      } else if (f.key === 'naturezas_despesa') {
+        form.append(campo(`${rotulo(f.key)}${f.obrigatorio ? ' *' : ''}`, widgetNaturezas(c.naturezas_despesa), '', extrasCampo(f)));
       } else if (f.key === 'contatos') {
-        form.append(h('p', { className: 'meta' }, `${rotulo(f.key)} *`),
+        form.append(h('div', { className: 'campo-grupo' },
+          h('span', { className: 'campo-rotulo' }, `${rotulo(f.key)} *`, extrasCampo(f)),
           ...PAPEIS_CONTATO.map(([p, nome]) => h('div', { className: 'dupla' },
             campo(`E-mail (${nome})`, h('input', { type: 'email', name: `contato_${p}_email`, value: c.contatos?.[p]?.email || '' })),
             campo(`Telefone (${nome})`, h('input', { type: 'tel', name: `contato_${p}_telefone`, value: c.contatos?.[p]?.telefone || '' })))),
-          campo('Outros contatos', h('input', { name: 'contato_outros', value: c.contatos?.outros || '' })));
+          campo('Outros contatos', h('input', { name: 'contato_outros', value: c.contatos?.outros || '' }))));
+      } else if (f.key === 'sei' || f.key === 'doc_designacao') {
+        const inp = controle(f.key);
+        const btn = botao('Abrir no SEI', () => (f.key === 'sei' ? irPara('processo', inp.value.trim()) : abrirDocumento(inp.value.trim())), 'mini');
+        form.append(campo(`${rotulo(f.key)}${f.obrigatorio ? ' *' : ''}`, h('div', { className: 'input-acao' }, inp, btn), '', extrasCampo(f)));
       } else {
-        form.append(campo(`${rotulo(f.key)}${f.obrigatorio ? ' *' : ''}`, controle(f.key)));
+        form.append(campo(`${rotulo(f.key)}${f.obrigatorio ? ' *' : ''}`, controle(f.key), '', extrasCampo(f)));
       }
     }
   }
-  if (c.ultimo_recebimento_sei) form.append(h('p', { className: 'meta' }, `Último recebimento no SEI: ${textoRecebimento(c.ultimo_recebimento_sei)}`));
+  atualizarMedidor();
+
+  if (c.ultimo_recebimento_sei) {
+    form.append(h('div', { className: 'passo-dica' }, h('strong', {}, 'Último recebimento SEI: '), textoRecebimento(c.ultimo_recebimento_sei)));
+  }
   if (existente) {
     form.append(h('h3', { className: 'secao' }, 'Justificativa da alteração'),
-      campo('Nº do documento SEI que autoriza (vai para a trilha de auditoria)', h('input', { name: '_doc' })),
-      campo('Se o valor ou o CNPJ mudou, qual o motivo?', selectEl(['Reajuste', 'Repactuação', 'Correção de cadastro', 'Alteração ou cisão da empresa', 'Outro'], '', { name: '_motivo' })));
+      campo('N° SEI do documento que autoriza', h('input', { name: '_doc', placeholder: 'Ex.: 1234567' })),
+      campo('Motivo (valor ou CNPJ)', selectEl(['Reajuste', 'Repactuação', 'Correção de cadastro', 'Alteração ou cisão da empresa', 'Outro'], '', { name: '_motivo' })));
   }
-  form.append(h('div', { className: 'card-acoes' },
+  form.append(h('div', { className: 'card-acoes form-rodape' },
     h('button', { className: 'btn prim', type: 'submit' }, 'Salvar'),
     botao('Cancelar', () => { fecharForm(); render(); }, ''),
-    // Records with an audit log can only leave with "Apagar tudo" (RF08).
     existente && !existente.log_auditoria.length && botao('Excluir', tentar(async () => {
-      if (!confirm('Excluir este contrato e as renovações dele? Não há como desfazer.')) return;
-      await atualizar((d) => {
-        d.contratos = d.contratos.filter((x) => x.id !== existente.id);
-        d.filaB = d.filaB.filter((r) => r.contrato_id !== existente.id);
-      });
+      if (!confirm('Excluir este contrato? Não há como desfazer.')) return;
+      await atualizar((d) => { d.contratos = d.contratos.filter((x) => x.id !== existente.id); });
       fecharForm();
       await render();
     }), 'perigo')));
 
   return [
-    h('div', { className: 'card-topo' },
-      h('strong', {}, existente ? `Editar ${c.numero_contrato || 'contrato'}` : 'Novo contrato'),
-      botao('Extrair da tela do SEI', () => extrairDaTela())),
+    h('div', { className: 'card-topo form-topo' },
+      h('strong', {}, existente ? `Editar ${c.numero_contrato || c.sei || 'contrato'}` : 'Novo contrato'),
+      h('div', { className: 'card-acoes' },
+        botao('Extrair desta tela', () => extrairTelaIndividual(), 'mini'),
+        botao('Analisar processo', () => analisarProcessoAberto(), 'prim mini'))),
     existente && botoesSei(existente.sei),
-    extracao && cartaoExtracao(c),
     form,
+    existente && blocoDocumentosSei(existente),
     existente && blocoHistorico(existente),
   ];
 }
 
-const unicosNaOrdem = (xs) => [...new Set(xs)];
-
 function blocoHistorico(c) {
   const itens = (titulo, linhas) => linhas.length > 0 && secao(titulo, h('ul', { className: 'lista' }, ...linhas.map((l) => h('li', {}, l))));
-  const mudanca = (k) => (x) => `${formatBR(x.em)}: ${mostrarValor(k, x.de)} → ${mostrarValor(k, x.para)}${x.motivo ? ` (${x.motivo})` : ''}${x.doc_sei ? ` · Doc ${x.doc_sei}` : ''}`;
+  const mudanca = (k) => (x) => `${formatBR(x.em)}: ${fmtValorRevisao(k, x.de)} → ${fmtValorRevisao(k, x.para)}${x.motivo ? ` (${x.motivo})` : ''}${x.doc_sei ? ` · N° SEI ${x.doc_sei}` : ''}`;
+
+  const formAditivo = (() => {
+    const previa = h('div');
+    const atualizarPrevia = (mesesVal) => {
+      const m = Number(mesesVal) || CFG.vigencia.ciclo_meses;
+      const av = avaliarRenovacao(c, m);
+      if (!av.ok) {
+        previa.replaceChildren(h('div', { className: 'msg erro' }, `${av.regra || 'Bloqueado'}: ${av.motivo}`));
+        return;
+      }
+      const p = av.projecao;
+      previa.replaceChildren(h('div', { className: 'msg ok' }, `${p.ciclo}º Aditivo · ${formatBR(p.inicio)} a ${formatBR(p.termino)} · ${p.acumulada}/${CFG.vigencia.limite_meses}m`));
+    };
+    const mesesInp = h('input', {
+      name: 'meses', type: 'number', min: 1, max: 600, value: CFG.vigencia.ciclo_meses, required: true,
+      oninput: (e) => atualizarPrevia(e.target.value), onchange: (e) => atualizarPrevia(e.target.value),
+    });
+    atualizarPrevia(CFG.vigencia.ciclo_meses);
+    const f = h('form', {
+      className: 'form-grid',
+      onsubmit: tentar(async (e) => {
+        e.preventDefault();
+        const fd = new FormData(f);
+        const v = (k) => String(fd.get(k) || '').trim();
+        const res = aplicarAditivo(c, { numero: v('numero'), data: v('data'), meses: v('meses'), valor: v('valor'), resumo: v('resumo'), doc: v('doc') });
+        if (!res.ok) { avisar('erro', comNorma(res)); return; }
+        const ctx = { usuario: await usuarioSei(), doc: v('doc'), motivo: 'Termo aditivo' };
+        await atualizar((d) => salvarContrato(d, res.contrato, ctx));
+        avisar('ok', `Aditivo aplicado (${res.contrato.tipo_vigencia}). Novo término: ${formatBR(res.contrato.termino_vigencia)}.`);
+        await render();
+      }),
+    },
+    previa,
+    h('div', { className: 'dupla' },
+      campo('Nº do TA', h('input', { name: 'numero', required: true, placeholder: 'Ex.: 01/2027' })),
+      campo('Data de assinatura', h('input', { name: 'data', type: 'date', required: true })),
+      campo('Meses', mesesInp),
+      campo('Novo valor (opcional)', h('input', { name: 'valor', type: 'number', step: '0.01', min: 0 }))),
+    campo('Resumo', h('input', { name: 'resumo' })),
+    campo('N° SEI do TA', h('input', { name: 'doc' })),
+    h('button', { className: 'btn prim mini', type: 'submit' }, 'Aplicar termo aditivo'));
+    return f;
+  })();
+
   const formTa = h('form', {
     className: 'form-grid',
     onsubmit: tentar(async (e) => {
@@ -492,7 +1030,6 @@ function blocoHistorico(c) {
       const fd = new FormData(formTa);
       const reg = Object.fromEntries(['ta', 'data', 'resumo', 'doc'].map((k) => [k, String(fd.get(k)).trim()]));
       if (!reg.resumo) { avisar('erro', 'Descreva o que mudou no objeto.'); return; }
-      guardarRascunho();
       await atualizar((d) => {
         const x = d.contratos.find((y) => y.id === c.id);
         x.objeto_aditado = [...(x.objeto_aditado || []), reg];
@@ -503,245 +1040,33 @@ function blocoHistorico(c) {
   },
   h('div', { className: 'dupla' }, campo('Nº do TA', h('input', { name: 'ta' })), campo('Data', h('input', { name: 'data', type: 'date' }))),
   campo('Resumo', h('input', { name: 'resumo' })),
-  campo('Nº do documento SEI', h('input', { name: 'doc' })),
+  campo('N° SEI do documento', h('input', { name: 'doc' })),
   h('button', { className: 'btn mini', type: 'submit' }, 'Registrar'));
 
   return h('div', {},
-    secao('Alterações de objeto (sem prorrogação)',
-      h('ul', { className: 'lista' }, ...(c.objeto_aditado || []).map((a) => h('li', {}, textoAditados([a]), ' ', a.doc && botaoDocumento(a.doc)))),
-      h('details', {}, h('summary', {}, 'Registrar alteração de objeto'), formTa)),
-    itens('Ciclos de vigência', (c.ciclos || []).map((x) => `Ciclo ${x.ciclo}: ${formatBR(x.inicio)} a ${formatBR(x.termino)} (${x.meses} meses)${x.ta ? ` · TA ${x.ta}` : ''}`)),
+    secao('Termo Aditivo (prorrogação)',
+      h('details', {}, h('summary', { className: 'resumo-click' }, 'Registrar prorrogação (RN01/RN02/RN04)'), formAditivo)),
+    secao('Alterações de objeto',
+      h('ul', { className: 'lista' }, ...(c.objeto_aditado || []).map((a) => h('li', {}, textoAditados([a]), ' ', a.doc && pillSei(a.doc, a.resumo)))),
+      h('details', {}, h('summary', { className: 'resumo-click' }, 'Registrar alteração de objeto'), formTa)),
+    c.ciclos?.length > 0 && secao('Ciclos de vigência',
+      h('div', { className: 'ciclo-pills' }, ...c.ciclos.map((x) => h('div', { className: 'ciclo-item' },
+        pilula(`Ciclo ${x.ciclo}`, x.ciclo >= CFG.vigencia.max_aditivos ? 'roxo' : 'azul'),
+        h('span', {}, `${formatBR(x.inicio)} a ${formatBR(x.termino)} (${x.meses || '?'}m)${x.ta ? ` · ${x.ta}` : ''}`),
+        x.doc && pillSei(x.doc, x.ta || 'Documento'))))),
     itens('Histórico de valor', (c.historico_valor || []).map(mudanca('valor'))),
     itens('Histórico de CNPJ', (c.historico_cnpj || []).map(mudanca('cnpj'))),
-    c.log_auditoria.length > 0 && secao('Trilha de auditoria (não editável)',
-      ...c.log_auditoria.toReversed().map((l) => h('div', { className: 'audit-row' },
-        h('strong', {}, rotulo(l.campo)), ` · ${l.anterior || '—'} → ${l.novo || '—'}`,
-        h('div', { className: 'meta' }, `${l.usuario} · ${new Date(l.em).toLocaleString('pt-BR')}${l.doc_sei ? ` · Doc ${l.doc_sei}` : ''}`)))));
+    c.log_auditoria.length > 0 && secao('Trilha de auditoria (imutável)',
+      h('div', { className: 'timeline' },
+        ...c.log_auditoria.toReversed().map((l) => h('div', { className: 'audit-row' },
+          h('div', { className: 'card-topo' },
+            h('strong', {}, rotulo(l.campo)),
+            l.doc_sei && pillSei(l.doc_sei, 'Documento autorizador')),
+          h('div', {}, `${l.anterior || '—'} → ${l.novo || '—'}`),
+          h('div', { className: 'meta' }, `${l.usuario} · ${new Date(l.em).toLocaleString('pt-BR')}`))))));
 }
 
-// ---- Queues (RF06 / RF07) --------------------------------------------------------------------------
-
-function blocoEtapas(fila, reg, mutar) {
-  const defs = fila === 'A' ? CFG.etapas_nova : CFG.etapas_renovacao;
-  return h('div', {}, h('h4', { className: 'sub' }, 'Etapas'), ...defs.map((et) => {
-    const e = reg.etapas?.[et.id] || {};
-    const gravar = (dados) => mutar((x) => { x.etapas[et.id] = { ...x.etapas[et.id], ...dados }; });
-    const texto = (k, nome, props = {}) => campo(nome, h('input', { value: e[k] || '', onchange: (ev) => gravar({ [k]: ev.target.value.trim() }), ...props }));
-    return h('div', { className: 'etapa' },
-      h('label', {}, h('input', {
-        type: 'checkbox',
-        checked: !!e.concluida,
-        onchange: (ev) => {
-          const r = ev.target.checked ? podeConcluirEtapa(fila, reg, et.id) : { ok: true };
-          if (!r.ok) { ev.target.checked = false; avisar('erro', comNorma(r)); return; }
-          gravar({ concluida: ev.target.checked, conclusao: ev.target.checked ? e.conclusao || todayISO() : '' });
-        },
-      }), h('strong', {}, et.nome)),
-      h('details', { className: 'meta', open: false }, h('summary', {}, [
-        e.responsavel || et.responsavel, e.inicio && `início ${formatBR(e.inicio)}`, e.conclusao && `conclusão ${formatBR(e.conclusao)}`, e.doc && `doc ${e.doc}`,
-      ].filter(Boolean).join(' · ') || 'Datas, responsável e documento'),
-      h('div', { className: 'dupla' },
-        texto('inicio', 'Início', { type: 'date' }), texto('conclusao', 'Conclusão', { type: 'date' }),
-        texto('responsavel', 'Responsável', { value: e.responsavel || et.responsavel || '' }), texto('doc', 'Nº do documento SEI')),
-      e.doc && botaoDocumento(e.doc)));
-  }));
-}
-
-// RN06 — signatures in the mandatory order.
-function blocoAssinaturas(fila, reg, mutar) {
-  const seq = CFG.assinaturas[fila === 'A' ? 'nova' : 'renovacao'];
-  return h('div', {}, h('h4', { className: 'sub', title: CFG.normas.RN06 }, 'Ordem de assinatura da autorização (RN06)'), ...seq.flatMap((passo) => {
-    const p = reg.pad?.[passo.id] || {};
-    const nomes = passo.assinantes && h('input', {
-      type: 'text', value: (p.nomes || []).join(', '), disabled: !!p.concluido,
-      placeholder: `Nomes dos ${passo.assinantes} assinantes, separados por vírgula`, attrs: { 'aria-label': 'Assinantes' },
-    });
-    const lerNomes = () => (nomes ? nomes.value.split(',').map((s) => s.trim()).filter(Boolean) : []);
-    const livre = podeMarcarPasso(fila, reg.pad, passo.id, { nomes: Array.from({ length: 10 }, (_, i) => `x${i}`), concluir: !p.concluido });
-    return [
-      h('label', { className: 'check-row', title: livre.ok ? '' : comNorma(livre) },
-        h('input', {
-          type: 'checkbox', checked: !!p.concluido, disabled: !livre.ok,
-          onchange: (e) => {
-            const concluir = e.target.checked;
-            const r = podeMarcarPasso(fila, reg.pad, passo.id, { nomes: lerNomes(), concluir });
-            if (!r.ok) { e.target.checked = !concluir; avisar('erro', comNorma(r)); return; }
-            mutar((x) => { x.pad[passo.id] = { concluido: concluir, em: concluir ? todayISO() : '', ...(nomes ? { nomes: lerNomes() } : {}) }; });
-          },
-        }),
-        h('span', {}, passo.nome, p.em && h('span', { className: 'meta' }, ` · ${formatBR(p.em)}`), !livre.ok && h('span', { className: 'meta' }, ` · ${livre.motivo}`))),
-      nomes && h('div', { className: 'campo' }, nomes)];
-  }));
-}
-
-function cartaoFila(chave, r, titulo, resumo, texto, detalhes) {
-  const aberto = expandido === r.id;
-  const card = h('div', { className: 'card' },
-    h('div', { className: 'card-topo' }, h('strong', {}, titulo), h('span', { className: 'meta' }, resumo)),
-    h('div', {}, texto),
-    h('div', { className: 'card-acoes' },
-      botao(aberto ? 'Fechar' : 'Detalhes', () => { expandido = aberto ? null : r.id; render(); }, 'mini', { attrs: { 'aria-expanded': aberto } }),
-      botao('Excluir', tentar(async () => {
-        if (!confirm('Excluir este registro da fila? Não há como desfazer.')) return;
-        await atualizar((d) => { d[chave] = d[chave].filter((x) => x.id !== r.id); });
-        await render();
-      }), 'mini perigo')));
-  if (aberto) {
-    const mutar = tentar(async (fn) => {
-      await atualizar((d) => { fn(d[chave].find((x) => x.id === r.id)); });
-      await render();
-    });
-    card.append(...detalhes(mutar).filter(Boolean));
-  }
-  return card;
-}
-
-async function telaFilaA(db) {
-  const novo = h('form', {
-    className: 'card form-grid',
-    onsubmit: tentar(async (e) => {
-      e.preventDefault();
-      const fd = new FormData(novo);
-      const reg = novaFilaA(Object.fromEntries(['sei', 'objeto'].map((k) => [k, fd.get(k).trim()])));
-      if (!reg.sei && !reg.objeto) { avisar('erro', 'Informe ao menos o nº SEI ou o objeto.'); return; }
-      await atualizar((d) => { d.filaA.push(reg); });
-      expandido = reg.id;
-      await render();
-    }),
-  },
-  h('div', { className: 'dupla' }, campo('Nº SEI', h('input', { name: 'sei' })), campo('Objeto resumido', h('input', { name: 'objeto' }))),
-  h('button', { className: 'btn prim mini', type: 'submit' }, '+ Nova contratação'));
-
-  const CAMPOS = [
-    ['sei', 'Nº SEI'], ['numero_processo', rotulo('numero_processo')], ['numero_contrato', rotulo('numero_contrato')], ['modalidade', rotulo('modalidade')],
-    ['fornecedor', rotulo('fornecedor')], ['cnpj', rotulo('cnpj')], ['data_celebracao', rotulo('data_celebracao')], ['data_publicacao', rotulo('data_publicacao')],
-    ['setor_responsavel', rotulo('setor_responsavel')], ['objeto', rotulo('objeto')],
-  ];
-  return [
-    h('p', { className: 'meta' }, 'Novas contratações, da abertura do processo até a publicação.'),
-    novo,
-    !db.filaA.length && h('p', { className: 'vazio' }, 'Nenhuma contratação em andamento.'),
-    ...db.filaA.map((r) => {
-      const [feitas, total] = progresso(CFG.etapas_nova, r.etapas);
-      return cartaoFila('filaA', r, r.sei || r.numero_contrato || 'Novo processo', `${feitas}/${total} etapas`, r.objeto || r.fornecedor, (mutar) => {
-        const dados = h('form', {
-          className: 'form-grid',
-          onsubmit: (e) => {
-            e.preventDefault();
-            const fd = new FormData(dados);
-            const v = Object.fromEntries(CAMPOS.map(([k]) => [k, fd.get(k).trim()]));
-            if (v.cnpj && !isValidCNPJ(v.cnpj)) { avisar('erro', 'CNPJ inválido (dígito verificador).'); return; }
-            mutar((x) => Object.assign(x, v));
-            avisar('ok', 'Dados salvos.');
-          },
-        }, h('div', { className: 'dupla' }, ...CAMPOS.map(([k, nome]) => campo(nome,
-          k === 'setor_responsavel' ? sugestao(setoresSugeridos(db), r[k], { name: k })
-            : k === 'modalidade' ? sugestao(CFG.modalidades, r[k], { name: k })
-              : h('input', { name: k, type: k.startsWith('data_') ? 'date' : 'text', value: r[k] || '' })))),
-        h('button', { className: 'btn mini', type: 'submit' }, 'Salvar dados'));
-        const doc = CFG.documento_exclusivo_nova;
-        return [
-          r.observacao && h('p', { className: 'meta' }, r.observacao),
-          botoesSei(r.sei),
-          dados,
-          blocoEtapas('A', r, mutar),
-          h('h4', { className: 'sub', title: CFG.normas.RN05 }, 'Documento exclusivo da nova contratação (RN05)'),
-          linhaDocumento({ ...r.atestado, nome: doc.nome }, (fn) => mutar((x) => fn(x.atestado))),
-          blocoAssinaturas('A', r, mutar),
-          r.promovido_contrato_id ? h('p', { className: 'meta' }, 'Já está no Inventário.') : botao('Promover para o Inventário', tentar(async () => {
-            const res = promoverFilaA(r);
-            if (!res.ok) throw new Error(res.motivo);
-            const { erros } = validarContrato(res.contrato, db.contratos);
-            if (erros.length) throw new Error(erros.join(' '));
-            await atualizar((d) => {
-              d.contratos.push(res.contrato);
-              Object.assign(d.filaA.find((x) => x.id === r.id), { status: 'Concluída', promovido_contrato_id: res.contrato.id });
-            });
-            avisar('ok', 'Contrato vigente criado no Inventário (Ciclo 0). Complete os campos que faltam.');
-            await abrirContrato(res.contrato.id);
-          }), 'prim mini'),
-        ];
-      });
-    }),
-  ];
-}
-
-function linhaDocumento(doc, mutarDoc) {
-  const gravar = (k) => (e) => mutarDoc((d) => { d[k] = e.target.value.trim(); });
-  const vencido = docVencido(doc);
-  return h('div', { className: 'doc-row' },
-    h('div', {}, doc.nome, vencido && doc.status !== 'Vencido' && h('span', { className: 'badge vermelho' }, 'VENCIDO')),
-    h('div', { className: 'doc-controles' },
-      selectEl(DOC_STATUS, doc.status, { onchange: gravar('status'), attrs: { 'aria-label': `Status: ${doc.nome}` } }, null),
-      h('input', { type: 'date', value: doc.data_validade || '', title: 'Data de validade', onchange: gravar('data_validade'), attrs: { 'aria-label': `Validade: ${doc.nome}` } }),
-      h('input', { type: 'text', value: doc.link || '', placeholder: 'Nº doc SEI', size: 12, onchange: gravar('link'), attrs: { 'aria-label': `Documento SEI: ${doc.nome}` } }),
-      botaoDocumento(doc.link),
-      botao('Ler validade da tela', tentar(async () => {
-        const r = extrairValidade((await lerTelaSei()).texto);
-        if (!r) throw new Error('Não encontrei data de validade no documento aberto.');
-        if (!confirm(`${doc.nome}\n\nValidade encontrada: ${formatBR(r.valor)}\nTrecho: "${r.trecho}"\n\nUsar esta data?`)) return;
-        mutarDoc((d) => { d.data_validade = r.valor; });
-      }))));
-}
-
-async function telaFilaB(db) {
-  return [
-    h('p', { className: 'meta' }, 'Renovações por termo aditivo. Para começar, use "Novo aditivo ordinário" no Inventário.'),
-    !db.filaB.length && h('p', { className: 'vazio' }, 'Nenhuma renovação em andamento.'),
-    ...db.filaB.map((r) => {
-      const c = db.contratos.find((x) => x.id === r.contrato_id);
-      const [feitas, total] = progresso(CFG.etapas_renovacao, r.etapas);
-      const validos = r.checklist.filter((d) => d.status === 'Válido' && !docVencido(d)).length;
-      return cartaoFila('filaB', r, c?.numero_contrato || c?.sei || 'Contrato removido', `${validos}/${r.checklist.length} docs · ${feitas}/${total} etapas`, c?.fornecedor, (mutar) => [
-        c && botoesSei(c.sei),
-        h('h4', { className: 'sub' }, `Documentos da contratada (${r.checklist.length})`),
-        h('p', { className: 'meta' }, CFG.normas.RN05),
-        ...r.checklist.map((doc) => linhaDocumento(doc, (fn) => mutar((x) => fn(x.checklist.find((d) => d.id === doc.id))))),
-        blocoEtapas('B', r, mutar),
-        blocoAssinaturas('B', r, mutar),
-        r.status === 'Concluída' ? h('p', { className: 'meta' }, 'Renovação concluída.') : c && formAditivo(r, c, validos),
-      ]);
-    }),
-  ];
-}
-
-function formAditivo(r, c, validos) {
-  const form = h('form', {
-    className: 'form-grid',
-    onsubmit: tentar(async (e) => {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const v = (k) => String(fd.get(k)).trim();
-      const pronto = podeConcluirRenovacao(r);
-      if (!pronto.ok) { avisar('erro', comNorma(pronto)); return; }
-      const res = aplicarAditivo(c, { numero: v('numero'), data: v('data'), meses: v('meses'), valor: v('valor'), resumo: v('resumo'), doc: v('doc') });
-      if (!res.ok) { avisar('erro', comNorma(res)); return; }
-      const faltam = r.checklist.length - validos;
-      if (faltam && !confirm(`${faltam} documento(s) da contratada não estão válidos. Concluir a renovação mesmo assim?`)) return;
-      const ctx = { usuario: await usuarioSei(), doc: v('doc'), motivo: 'Termo aditivo' };
-      await atualizar((d) => {
-        salvarContrato(d, res.contrato, ctx);
-        d.filaB.find((x) => x.id === r.id).status = 'Concluída';
-      });
-      avisar('ok', `Renovação concluída (${res.contrato.tipo_vigencia}). Novo término: ${formatBR(res.contrato.termino_vigencia)}.`);
-      await render();
-    }),
-  },
-  h('h4', { className: 'sub' }, 'Aplicar o termo aditivo'),
-  h('div', { className: 'dupla' },
-    campo('Nº do TA', h('input', { name: 'numero', required: true })),
-    campo('Data de assinatura', h('input', { name: 'data', type: 'date', required: true })),
-    campo('Meses', h('input', { name: 'meses', type: 'number', min: 1, max: 600, value: CFG.vigencia.ciclo_meses, required: true })),
-    campo('Novo valor (se mudou)', h('input', { name: 'valor', type: 'number', step: '0.01', min: 0 }))),
-  campo('Resumo', h('input', { name: 'resumo' })),
-  campo('Nº do documento SEI', h('input', { name: 'doc' })),
-  h('button', { className: 'btn prim mini', type: 'submit' }, 'Concluir renovação'));
-  return form;
-}
-
-// ---- Settings: sectors and contract limits ------------------------------------------------
-
-let setorEditado = null; // sigla being edited
+// ---- Settings --------------------------------------------------------------------------------------
 
 const gravarSetor = (sigla, novo) => atualizar((d) => {
   const outros = d.config.setores.filter((s) => s.sigla !== sigla);
@@ -764,23 +1089,119 @@ function formSetor(s, unidade) {
     }),
   },
   h('strong', {}, s ? `Editar ${s.sigla}` : 'Adicionar setor'),
-  campo('Sigla ou nome curto *', h('input', { id: 'setor-sigla', name: 'sigla', value: s?.sigla || '', maxLength: 60, required: true, placeholder: 'ex.: COMPRAS' })),
+  campo('Sigla *', h('input', { id: 'setor-sigla', name: 'sigla', value: s?.sigla || '', maxLength: 60, required: true, placeholder: 'ex.: GERAD' })),
   !s && unidade && !CFG.setores.some((x) => semAcento(x.sigla) === semAcento(unidade))
-    && botao(`Usar minha unidade no SEI: ${unidade}`, () => { form.elements.sigla.value = unidade; }),
-  campo('Nome completo', h('input', { name: 'nome', value: s?.nome || '', maxLength: 200, placeholder: 'ex.: Gerência de Compras' })),
-  campo('Outros termos que indicam este setor (separe por vírgula)', h('input', { name: 'termos', value: s?.termos.join(', ') || '', placeholder: 'ex.: licitações, suprimentos' })),
+    && botao(`Usar minha unidade: ${unidade}`, () => { form.elements.sigla.value = unidade; }),
+  campo('Nome completo', h('input', { name: 'nome', value: s?.nome || '', maxLength: 200 })),
+  campo('Termos de busca (vírgula)', h('input', { name: 'termos', value: s?.termos.join(', ') || '' })),
   campo('E-mail', h('input', { name: 'email', type: 'email', value: s?.email || '' })),
-  h('label', { className: 'check-row' }, h('input', { type: 'checkbox', name: 'avisos', checked: !!s?.avisos }), h('span', {}, 'Incluir este e-mail em todos os alertas de contrato')),
+  h('label', { className: 'check-row' }, h('input', { type: 'checkbox', name: 'avisos', checked: !!s?.avisos }), h('span', {}, 'Receber todos os alertas')),
   h('div', { className: 'card-acoes' },
     h('button', { className: 'btn prim mini', type: 'submit' }, s ? 'Salvar setor' : 'Adicionar'),
     s && botao('Cancelar', () => { setorEditado = null; render(); })));
   return form;
 }
 
+const carregarPadraoAge = tentar(async () => {
+  await atualizar((d) => {
+    const setores = [...d.config.setores];
+    for (const s of SETORES_PADRAO_AGE) {
+      if (!setores.some((x) => semAcento(x.sigla) === semAcento(s.sigla))) setores.push(s);
+    }
+    const naturezas = [...(d.config.naturezas || [])];
+    for (const n of NATUREZAS_PADRAO_AGE) {
+      if (!naturezas.some((x) => x.codigo.toLowerCase() === n.codigo.toLowerCase())) naturezas.push(n);
+    }
+    d.config = sanearAjustes({ ...d.config, setores, naturezas });
+  });
+  avisar('ok', 'Setores e naturezas padrão carregados.');
+  await render();
+});
+
+const carregarNaturezasPadrao = tentar(async () => {
+  await atualizar((d) => {
+    const naturezas = [...(d.config.naturezas || [])];
+    for (const n of NATUREZAS_PADRAO_AGE) {
+      if (!naturezas.some((x) => x.codigo.toLowerCase() === n.codigo.toLowerCase())) naturezas.push(n);
+    }
+    d.config = sanearAjustes({ ...d.config, naturezas });
+  });
+  avisar('ok', 'Naturezas comuns carregadas.');
+  await render();
+});
+
+const gravarNatureza = (codigoAntigo, nova) => atualizar((d) => {
+  const outras = (d.config.naturezas || []).filter((n) => n.codigo !== codigoAntigo);
+  if (nova && outras.some((n) => n.codigo.toLowerCase() === nova.codigo.toLowerCase())) {
+    throw new Error(`A natureza ${nova.codigo} já está cadastrada.`);
+  }
+  d.config.naturezas = nova
+    ? [...outras, nova].sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR'))
+    : outras;
+});
+
+function formNatureza() {
+  const form = h('form', {
+    className: 'card form-grid',
+    onsubmit: tentar(async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      const nova = lerNatureza({ codigo: fd.get('codigo'), descricao: fd.get('descricao') });
+      await gravarNatureza(null, nova);
+      avisar('ok', `Natureza ${nova.codigo} adicionada.`);
+      await render();
+    }),
+  },
+  h('strong', {}, 'Adicionar natureza de despesa'),
+  h('div', { className: 'dupla' },
+    campo('Código *', h('input', { name: 'codigo', required: true, placeholder: 'ex.: 3.3.90.39' })),
+    campo('Descrição', h('input', { name: 'descricao' }))),
+  h('div', { className: 'card-acoes' }, h('button', { className: 'btn prim mini', type: 'submit' }, 'Adicionar')));
+  return form;
+}
+
 async function telaAjustes(db) {
   const unidade = (await sessao('sessaoSei'))?.unidade || '';
-  const { setores, vigencia: v } = CFG;
-  const numero = (k, nome, min, max) => campo(nome, h('input', { name: k, type: 'number', min, max, value: v[k], required: true }));
+  const { setores, naturezas = [], vigencia: v, extracao = { intervalo_ms: 1500, escopo_padrao: 'relevantes', abrir_pastas: true } } = CFG;
+
+  const formExtracao = h('form', {
+    className: 'form-grid',
+    onsubmit: tentar(async (e) => {
+      e.preventDefault();
+      const fd = new FormData(formExtracao);
+      const novoEx = {
+        auto_entrar: false,
+        intervalo_ms: Number(fd.get('intervalo_ms')) || 1500,
+        escopo_padrao: String(fd.get('escopo_padrao') || 'relevantes'),
+        abrir_pastas: fd.has('abrir_pastas'),
+      };
+      escopoAnalise = novoEx.escopo_padrao;
+      expandirPastasOpt = novoEx.abrir_pastas;
+      await atualizar((d) => { d.config = sanearAjustes({ ...d.config, extracao: novoEx }); });
+      avisar('ok', 'Configuração de leitura salva.');
+      await render();
+    }),
+  },
+  campo('Escopo padrão', h('select', { name: 'escopo_padrao' },
+    h('option', { value: 'relevantes', selected: extracao.escopo_padrao !== 'todos' }, 'Contratos, Aditivos, Vigência e DDO'),
+    h('option', { value: 'todos', selected: extracao.escopo_padrao === 'todos' }, 'Todos os documentos'))),
+  h('label', { className: 'check-row' },
+    h('input', { type: 'checkbox', name: 'abrir_pastas', checked: extracao.abrir_pastas !== false }),
+    h('span', {}, 'Expandir pastas fechadas do processo aberto')),
+  campo('Intervalo entre documentos (ms)', h('input', { name: 'intervalo_ms', type: 'number', min: 800, max: 10000, value: extracao.intervalo_ms, required: true })),
+  h('div', { className: 'card-acoes' }, h('button', { className: 'btn prim mini', type: 'submit' }, 'Salvar leitura')));
+
+  const formula = h('div', { className: 'msg info' });
+  const atualizarFormula = () => {
+    const ciclo = Number(limites.elements?.ciclo_meses?.value ?? v.ciclo_meses);
+    const maxAd = Number(limites.elements?.max_aditivos?.value ?? v.max_aditivos);
+    const lim = Number(limites.elements?.limite_meses?.value ?? v.limite_meses);
+    formula.textContent = `1 ciclo de ${ciclo}m + até ${maxAd} renovação(ões) = até ${Math.min(lim, ciclo * (maxAd + 1))}m (teto: ${lim}m).`;
+  };
+  const numero = (k, nome, min, max) => campo(nome, h('input', {
+    name: k, type: 'number', min, max, value: v[k], required: true,
+    oninput: atualizarFormula, onchange: atualizarFormula,
+  }));
   const limites = h('form', {
     className: 'form-grid',
     onsubmit: tentar(async (e) => {
@@ -791,18 +1212,25 @@ async function telaAjustes(db) {
       await render();
     }),
   },
+  formula,
   h('div', { className: 'dupla' },
     numero('limite_meses', 'Limite total (meses)', 1, 600), numero('ciclo_meses', 'Cada ciclo (meses)', 1, 600),
     numero('max_aditivos', 'Máximo de renovações', 0, 50)),
-  h('div', { className: 'card-acoes' }, h('button', { className: 'btn mini', type: 'submit' }, 'Salvar limites')));
+  h('div', { className: 'card-acoes' }, h('button', { className: 'btn prim mini', type: 'submit' }, 'Salvar limites')));
+  atualizarFormula();
 
   return [
+    secao('Leitura segura (somente no processo aberto)', formExtracao),
     secao('Setores',
-      h('p', { className: 'meta' }, 'Cadastre os setores com que você trabalha. A extensão usa a sigla, o nome e os termos para reconhecer o setor nos processos do SEI, sugerir no cadastro e encontrar na busca. Fica salvo só no banco de dados deste navegador.'),
+      h('div', { className: 'card-acoes' },
+        botao('Carregar setores padrão AGE/PE', carregarPadraoAge, 'mini')),
       ...setores.map((s) => (s.sigla === setorEditado ? formSetor(s) : h('div', { className: 'card' },
-        h('strong', {}, s.sigla), s.nome && ` · ${s.nome}`,
+        h('div', { className: 'card-topo' },
+          h('strong', {}, s.sigla),
+          s.avisos && pilula('Todos os alertas', 'azul')),
+        s.nome && h('div', { className: 'meta' }, s.nome),
         s.termos.length > 0 && h('div', { className: 'meta' }, `Termos: ${s.termos.join(', ')}`),
-        s.email && h('div', { className: 'meta' }, `${s.email}${s.avisos ? ' · recebe todos os alertas' : ''}`),
+        s.email && h('div', { className: 'meta' }, s.email),
         h('div', { className: 'card-acoes' },
           botao('Editar', () => { setorEditado = s.sigla; render(); }),
           botao('Remover', tentar(async () => {
@@ -812,74 +1240,91 @@ async function telaAjustes(db) {
             await render();
           }), 'mini perigo'))))),
       !setorEditado && formSetor(null, unidade)),
-    secao('Limites de vigência',
-      h('p', { className: 'meta' }, 'O padrão é 60 meses, em 1 ciclo inicial de 12 e até 4 renovações. Mude se a regra da sua instituição for outra.'),
-      limites),
+    secao('Naturezas de despesa (1:N)',
+      h('div', { className: 'card-acoes' },
+        botao('Carregar naturezas comuns', carregarNaturezasPadrao, 'mini')),
+      ...naturezas.map((n) => h('div', { className: 'nat-chip' },
+        h('span', { className: 'nat-chip-txt' }, h('strong', {}, n.codigo), n.descricao ? ` — ${n.descricao}` : ''),
+        h('button', {
+          type: 'button',
+          className: 'nat-rem',
+          title: 'Remover',
+          onclick: tentar(async () => { await gravarNatureza(n.codigo, null); await render(); }),
+        }, '×'))),
+      formNatureza()),
+    secao('Limites de vigência (RN01 / RN02)', limites),
   ];
 }
 
-// First-use notice: shown on every screen until there is a sector. Nothing is blocked meanwhile.
-const conviteSetores = () => h('div', { className: 'msg aviso' },
-  h('strong', {}, 'Você ainda não configurou seus setores.'),
-  h('p', { className: 'meta' }, 'Com eles, a extensão reconhece de qual setor é cada processo e contrato. Leva um minuto.'),
-  botao('Configurar setores', () => trocarAba('ajustes'), 'prim mini'));
-
-// ---- Data and privacy (RF09 / LGPD) --------------------------------------------------
+// ---- Data and privacy ------------------------------------------------------------------------------
 
 async function telaDados(db) {
   const hoje = todayISO();
-  const planilhas = [
-    { nome: 'Inventário', arquivo: 'inventario', linhas: linhasInventario(db.contratos) },
-    { nome: 'Fila A', arquivo: 'fila-a', linhas: linhasFilaA(db.filaA) },
-    { nome: 'Fila B', arquivo: 'fila-b', linhas: linhasFilaB(db.filaB, db.contratos) },
-  ];
+  const planilhas = [{ nome: 'Inventário', arquivo: 'inventario', linhas: linhasInventario(db.contratos) }];
   const baixarBackup = () => baixar(`acdc-backup-${hoje}.json`, JSON.stringify(db, null, 2), 'application/json');
 
   const importarBackup = escolherArquivo(50e6, tentar(async (erro, dados) => {
     if (erro) throw erro;
     const novo = sanearBanco(dados);
-    if (!confirm(`O backup tem ${novo.contratos.length} contrato(s), ${novo.filaA.length} na Fila A e ${novo.filaB.length} na Fila B.\n\nRegistros iguais serão trocados pelos do backup; os demais e a trilha de auditoria ficam. Os setores do backup são somados aos seus. Importar?`)) return;
+    if (!confirm(`O backup tem ${novo.contratos.length} contrato(s). Registros iguais serão atualizados; a trilha de auditoria e setores existentes ficam. Importar?`)) return;
     await atualizar((d) => mesclarBanco(d, novo));
     avisar('ok', 'Backup importado.');
     await render();
   }));
 
   return [
-    secao('Planilhas',
-      h('p', { className: 'meta' }, `${db.contratos.length} contrato(s) · ${db.filaA.length} na Fila A · ${db.filaB.length} na Fila B.`),
+    secao('Exportar Inventário (24 campos)',
+      h('p', { className: 'meta' }, `${db.contratos.length} contrato(s)`),
       h('div', { className: 'card-acoes' },
         botao('Baixar Excel (.xlsx)', () => baixar(`acdc-${hoje}.xlsx`, gerarXlsx(planilhas)), 'prim'),
-        ...planilhas.map((p) => botao(`${p.nome} (.csv)`, () => baixar(`acdc-${p.arquivo}-${hoje}.csv`, paraCSV(p.linhas)), '')))),
-    secao('Backup',
-      h('p', { className: 'meta' }, 'Inclui os setores configurados: um colega pode importar o arquivo e já começar pronto. Contém dados pessoais (nomes, e-mails, telefones); guarde em local seguro.'),
+        botao('Inventário (.csv)', () => baixar(`acdc-inventario-${hoje}.csv`, paraCSV(planilhas[0].linhas)), ''))),
+    secao('Backup JSON',
       h('div', { className: 'card-acoes' },
-        botao('Baixar backup', baixarBackup, ''), botao('Importar backup', () => importarBackup.click(), ''), importarBackup)),
-    secao('Privacidade',
-      h('ul', { className: 'lista' },
-        h('li', {}, 'Tudo fica no banco de dados deste navegador (IndexedDB). A extensão não tem servidor e não envia dados a ninguém.'),
-        h('li', {}, 'São guardados: setores, contratos e contatos que você salvar, usuário e unidade do SEI na trilha de auditoria, e o código dos processos que você abriu.'),
-        h('li', {}, 'Textos de documentos e PDFs são lidos na memória e descartados. Senhas nunca são lidas.'),
-        h('li', {}, 'E-mails, planilhas e backups só saem daqui quando você clica.'),
-        h('li', {}, 'Os dados não são criptografados no disco: proteja o acesso ao computador.')),
+        botao('Baixar backup', baixarBackup, ''),
+        botao('Importar backup', () => importarBackup.click(), ''),
+        importarBackup)),
+    secao('Privacidade e LGPD',
+      h('div', { className: 'meta-pills' },
+        pilula('100% Local (IndexedDB)', 'verde'),
+        pilula('Zero servidor externo', 'azul'),
+        pilula('Zero gravação sem confirmação', 'verde'))),
+    secao('Apagar dados',
       botao('Apagar todos os dados', tentar(async () => {
-        if (!confirm('Apagar TUDO: contratos, filas, trilha de auditoria, setores e endereço do SEI?\n\nNão há como desfazer. Se precisar guardar algo, cancele e use "Baixar backup" antes.')) return;
+        if (!confirm('Apagar TUDO: contratos, trilha de auditoria, setores, naturezas e endereço do SEI?\n\nNão há como desfazer.')) return;
         await apagarTudo();
         location.reload();
       }), 'perigo')),
   ];
 }
 
-// ---- Rendering ---------------------------------------------------------------------------------------
+// ---- Rendering -------------------------------------------------------------------------------------
 
-const telas = { alertas: telaAlertas, novos: telaNovos, inventario: telaInventario, filaA: telaFilaA, filaB: telaFilaB, dados: telaDados, ajustes: telaAjustes };
+function atualizarBadgesAbas(db) {
+  const contagens = {
+    alertas: listarPendencias(db).length,
+    inventario: db.contratos.length,
+  };
+  for (const b of document.querySelectorAll('#abas button')) {
+    const badge = b.querySelector?.('.tab-badge');
+    if (!badge) continue;
+    const n = contagens[b.dataset.aba] || 0;
+    badge.hidden = !n;
+    badge.textContent = n > 99 ? '99+' : String(n);
+    badge.className = `tab-badge${b.dataset.aba === 'alertas' && n > 0 ? ' tab-badge-alerta' : ''}`;
+  }
+}
+
+const telas = { alertas: telaAlertas, inventario: telaInventario, dados: telaDados, ajustes: telaAjustes };
 
 let desenho = 0;
 async function render() {
   const vez = ++desenho;
   const aba = abaAtual;
-  const els = [await telas[aba](await carregar())].flat().filter(Boolean);
-  if (!CFG.setores.length && !editando && aba !== 'ajustes') els.unshift(conviteSetores());
-  if (vez !== desenho) return; // a newer render started meanwhile
+  const db = await carregar();
+  if (CFG.extracao?.escopo_padrao && !varrendo && !revisao) escopoAnalise = CFG.extracao.escopo_padrao;
+  if (typeof CFG.extracao?.abrir_pastas === 'boolean' && !varrendo && !revisao) expandirPastasOpt = CFG.extracao.abrir_pastas;
+  const els = [await telas[aba](db)].flat().filter(Boolean);
+  if (vez !== desenho) return;
   const focaveis = () => [...conteudo.querySelectorAll('input, select, textarea, button, summary')];
   const foco = conteudo.dataset.aba === aba ? focaveis().indexOf(document.activeElement) : -1;
   const abertos = conteudo.dataset.aba === aba ? [...conteudo.querySelectorAll('details')].map((d) => d.open) : [];
@@ -892,11 +1337,13 @@ async function render() {
     b.classList.toggle('ativa', b.dataset.aba === aba);
     b.setAttribute('aria-current', b.dataset.aba === aba ? 'page' : 'false');
   }
+  atualizarBadgesAbas(db);
+  renderProgresso();
 }
 
 async function mostrarSessao() {
   const { sessaoSei: s, hostNovo } = await chrome.storage.session.get(['sessaoSei', 'hostNovo']);
-  document.getElementById('sessao').textContent = s?.usuario ? [s.usuario, s.unidade].filter(Boolean).join(' · ') : 'Abra o SEI para começar';
+  document.getElementById('sessao').textContent = s?.usuario ? [s.usuario, s.unidade].filter(Boolean).join(' · ') : 'Abra o SEI';
   if (!hostNovo) return;
   document.getElementById('aviso').replaceChildren(h('div', { className: 'msg aviso' },
     `Outro endereço parece ser um SEI: ${hostNovo}. Só aceite se for o da sua instituição.`,
@@ -917,25 +1364,29 @@ async function atenderPedidoExtracao() {
   const p = await sessao('pedidoExtracao');
   if (!p) return;
   await chrome.storage.session.remove('pedidoExtracao');
-  if (Date.now() - p.em < 30_000) await extrairDaTela(p.tabId);
+  if (Date.now() - p.em >= 30_000) return;
+  if (p.modo === 'tela') await extrairTelaIndividual(p.tabId);
+  else await analisarProcessoAberto(p.tabId);
 }
 
 document.getElementById('abas').addEventListener('click', (e) => {
-  const { aba } = e.target.dataset;
-  if (!aba) return;
+  const aba = e.target.closest?.('[data-aba]')?.dataset?.aba || e.target.dataset?.aba;
+  if (!aba || !Object.hasOwn(telas, aba)) return;
   if (editando && sujo && !confirm('Há alterações não salvas neste contrato. Sair sem salvar?')) return;
+  if (revisao && !confirm('Descartar a revisão da extração atual sem salvar?')) return;
+  revisao = null;
   fecharForm();
   trocarAba(aba);
 });
 conteudo.addEventListener('input', () => { sujo = true; });
 
-// Background changes never redraw a form being filled in.
-const atualizarTela = () => { if (!sujo && !editando && !['dados', 'ajustes'].includes(abaAtual)) render(); };
+const atualizarTela = () => { if (!sujo && !editando && !revisao && !['dados', 'ajustes'].includes(abaAtual)) render(); };
 onMudanca(atualizarTela);
 chrome.storage.onChanged.addListener((m, area) => {
   if (area === 'session') {
     if (m.sessaoSei || m.hostNovo) mostrarSessao();
     if (m.pedidoExtracao?.newValue) atenderPedidoExtracao();
+    if (m.processoAberto) atualizarTela();
     if (m.processos) atualizarTela();
   }
 });

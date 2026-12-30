@@ -8,15 +8,13 @@ export const STATUS = [
 ];
 export const STATUS_INATIVOS = ['Encerrado', 'Rescindido'];
 
-export const DOC_STATUS = ['Pendente', 'Em análise', 'Válido', 'Vencido'];
-
 // RN02 — initial term + the allowed number of renewals.
 export const tiposVigencia = () => [
   `${CFG.vigencia.ciclo_meses}m Inicial`,
   ...Array.from({ length: CFG.vigencia.max_aditivos }, (_, i) => `${i + 1}º Aditivo`),
 ];
 
-// RF08 — fields whose changes go to the append-only audit log.
+// Fields whose changes go to the append-only audit log.
 export const CAMPOS_AUDITADOS = ['gestor', 'fiscal', 'valor', 'naturezas_despesa'];
 
 export const PAPEIS_CONTATO = [['gestor', 'Gestor'], ['fiscal', 'Fiscal'], ['preposto', 'Preposto']];
@@ -31,8 +29,8 @@ export const CAMPOS_INVENTARIO = [
   { key: 'cnpj', label: 'CNPJMF', secao: 'Fornecedor e Objeto', obrigatorio: true },
   { key: 'objeto', label: 'OBJETO', secao: 'Fornecedor e Objeto', obrigatorio: true },
   { key: 'objeto_aditado', label: 'OBJETO ADITADO', secao: 'Fornecedor e Objeto' },
-  { key: 'valor', label: 'VALOR', secao: 'Financeiro e Orçamentário', obrigatorio: true },
-  { key: 'naturezas_despesa', label: 'NATUREZA DE DESPESAS', secao: 'Financeiro e Orçamentário', obrigatorio: true },
+  { key: 'valor', label: 'VALOR', secao: 'Financeiro e Orçamentário', obrigatorio: true, auditado: true },
+  { key: 'naturezas_despesa', label: 'NATUREZA DE DESPESAS', secao: 'Financeiro e Orçamentário', obrigatorio: true, auditado: true },
   { key: 'observacoes', label: 'DETALHAMENTO / OBSERVAÇÕES', secao: 'Geral' },
   { key: 'data_celebracao', label: 'DATA CELEBRAÇÃO', secao: 'Vigência e Prazos', obrigatorio: true },
   { key: 'vigencia_meses', label: 'VIGÊNCIA', secao: 'Vigência e Prazos', obrigatorio: true },
@@ -42,8 +40,8 @@ export const CAMPOS_INVENTARIO = [
   { key: 'alerta', label: 'ALERTA', secao: 'Vigência e Prazos' },
   { key: 'status', label: 'STATUS', secao: 'Vigência e Prazos', obrigatorio: true },
   { key: 'setor_responsavel', label: 'SETOR RESPONSÁVEL', secao: 'Governança', obrigatorio: true },
-  { key: 'gestor', label: 'GESTOR', secao: 'Governança', obrigatorio: true },
-  { key: 'fiscal', label: 'FISCAL', secao: 'Governança', obrigatorio: true },
+  { key: 'gestor', label: 'GESTOR', secao: 'Governança', obrigatorio: true, auditado: true },
+  { key: 'fiscal', label: 'FISCAL', secao: 'Governança', obrigatorio: true, auditado: true },
   { key: 'doc_designacao', label: 'NÚMERO DOC. SOLICITAÇÃO (GESTOR/FISCAL)', secao: 'Governança' },
   { key: 'data_publicacao', label: 'DATA DA PUBLICAÇÃO', secao: 'Publicidade' },
   { key: 'contatos', label: 'CONTATOS', secao: 'Governança', obrigatorio: true },

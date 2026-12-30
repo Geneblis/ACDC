@@ -4,7 +4,7 @@
 import { aplicarAjustes, sanearAjustes } from './config.js';
 import { dbVazio, garantirLogImutavel, sanearBanco } from './banco.js';
 
-const REGISTROS = ['contratos', 'filaA', 'filaB'];
+const REGISTROS = ['contratos'];
 const ITENS = 'itens'; // single values: ajustes, sei, vistos
 const LEGADO = 'acdc_db_v1'; // early builds kept everything in chrome.storage.local
 
@@ -71,13 +71,13 @@ const porTexto = (k) => (a, b) => String(a[k] || '9999').localeCompare(String(b[
 // Loading also puts the user's settings in effect, so rules never run with stale limits or sectors.
 export async function carregar() {
   await migrarLegado();
-  const [contratos, filaA, filaB, ajustes] = await transacao([...REGISTROS, ITENS], 'readonly', (t) => [
+  const [contratos, ajustes] = await transacao([...REGISTROS, ITENS], 'readonly', (t) => [
     ...REGISTROS.map((l) => t.objectStore(l).getAll()), t.objectStore(ITENS).get('ajustes'),
   ]);
   const config = sanearAjustes(ajustes?.valor);
   aplicarAjustes(config);
   return {
-    ...dbVazio(), config, contratos: contratos.sort(porTexto('termino_vigencia')), filaA: filaA.sort(porTexto('criado_em')), filaB: filaB.sort(porTexto('criado_em')),
+    ...dbVazio(), config, contratos: contratos.sort(porTexto('termino_vigencia')),
   };
 }
 

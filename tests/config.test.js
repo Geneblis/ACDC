@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CFG, aplicarAjustes, lerSetor, sanearAjustes } from '../src/lib/config.js';
+import { CFG, aplicarAjustes, lerSetor, lerNatureza, sanearAjustes, SETORES_PADRAO_AGE, NATUREZAS_PADRAO_AGE } from '../src/lib/config.js';
 import { reconhecerSetor, textoDoSetor } from '../src/lib/setores.js';
 import { avaliarRenovacao } from '../src/lib/rulesEngine.js';
 import { tiposVigencia } from '../src/lib/constants.js';
@@ -36,4 +36,16 @@ test('invalid settings are refused or dropped', () => {
   const a = sanearAjustes({ setores: [{ sigla: 'A' }, { sigla: 'a', nome: 'n' }, null, { sigla: 5 }], vigencia: { limite_meses: 'x', max_aditivos: -1 } });
   assert.deepEqual(a.setores.map((s) => s.nome), ['n']);
   assert.deepEqual(a.vigencia, { limite_meses: 60, ciclo_meses: 12, max_aditivos: 4 });
+});
+
+test('expense nature catalog (1:N) and AGE/PE presets sanitize properly', () => {
+  assert.throws(() => lerNatureza({ codigo: '   ' }), /código/);
+  assert.deepEqual(lerNatureza({ codigo: ' 3.3.90.39 ', descricao: ' Serviços ' }), { codigo: '3.3.90.39', descricao: 'Serviços' });
+  const a = sanearAjustes({
+    setores: SETORES_PADRAO_AGE,
+    naturezas: [...NATUREZAS_PADRAO_AGE, { codigo: '3.3.90.39', descricao: 'Duplicada' }, { codigo: '' }],
+  });
+  assert.ok(a.setores.some((s) => s.sigla === 'GERAD'));
+  assert.equal(a.naturezas.length, NATUREZAS_PADRAO_AGE.length);
+  assert.equal(a.naturezas.find((n) => n.codigo === '3.3.90.39').descricao, 'Duplicada');
 });

@@ -1,12 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  avaliarRenovacao, calcAlerta, listarPendencias, atualizarStatusAutomatico, podeMarcarPasso, podeConcluirEtapa, vigenciaAcumulada,
+  avaliarRenovacao, calcAlerta, listarPendencias, atualizarStatusAutomatico, vigenciaAcumulada,
 } from '../src/lib/rulesEngine.js';
 import {
-  novoContrato, aplicarAditivo, salvarContrato, validarContrato, novaFilaA, novaFilaB, promoverFilaA,
-  registrarArvore, tratarDocumento, podeConcluirRenovacao, lerNaturezas,
+  novoContrato, aplicarAditivo, salvarContrato, validarContrato, mesclarExtracaoNoContrato,
+  aplicarRevisaoConfirmada, registrarArvore, tratarDocumento, lerNaturezas,
 } from '../src/lib/contratos.js';
+
+test('aplicarRevisaoConfirmada groups multiple renewals into ONE contract and respects manual choices', () => {
+  const base = novoContrato({ sei: '0001.000123/2026-11', numero_contrato: '20/2026' });
+  const final = aplicarRevisaoConfirmada(base, {
+    campos: [{ key: 'fornecedor', valor: 'Alfa Ltda', numero_sei: '7001', nome_doc: 'Contrato (7001)', pagina: 1, trecho: 'Alfa Ltda' }],
+    prorrogacoes: [
+      { tipo: 'Termo Aditivo', ta: '1º TA', inicio: '2025-01-01', termino: '2025-12-31', meses: 12, numero_sei: '7002', nome_doc: '1º TA', usarComoAtual: false },
+      { tipo: 'Termo Aditivo', ta: '2º TA', inicio: '2026-01-01', termino: '2026-12-31', meses: 12, valor: 2500, numero_sei: '7003', nome_doc: '2º TA', usarComoAtual: true },
+    ],
+    documentos: [
+      { id: '1', numero_sei: '7001', nome: 'Contrato (7001)', categoria: 'Contrato Inicial' },
+      { id: '2', numero_sei: '7002', nome: '1º TA (7002)', categoria: 'Termo Aditivo' },
+      { id: '3', numero_sei: '7003', nome: '2º TA (7003)', categoria: 'Termo Aditivo' },
+      { id: '4', numero_sei: '7004', nome: 'Minuta (7004)', categoria: 'Ignorar' },
+    ],
+  }, { usuario: 'tester' });
+  assert.equal(final.id, base.id);
+  assert.equal(final.fornecedor, 'Alfa Ltda');
+  assert.equal(final.inicio_vigencia, '2026-01-01');
+  assert.equal(final.termino_vigencia, '2026-12-31');
+  assert.equal(final.valor, 2500);
+  assert.equal(final.tipo_vigencia, '2º Aditivo');
+  assert.equal(final.ciclos.length, 2);
+  assert.equal(final.documentos_sei.length, 3);
+});
 import { addDays } from '../src/lib/dates.js';
 
 const HOJE = '2026-06-01';
@@ -51,48 +76,40 @@ test('RN03: D-90 changes the status, except in the last cycle', () => {
   assert.equal(atualizarStatusAutomatico(db, HOJE), false);
 });
 
-test('RF02.2: severity order, expired and pending documents, finished renewals ignored', () => {
+test('severity order for contract alerts and new documents', () => {
   const [a, b, c] = [venceEm(20), venceEm(-1), venceEm(70)];
-  const fila = novaFilaB(a.id);
-  fila.checklist[6].data_validade = addDays(HOJE, -2);
-  const pronta = { ...novaFilaB(c.id), status: 'Concluída' };
-  pronta.checklist[0].status = 'Vencido';
-  const tipos = listarPendencias({ contratos: [a, b, c], filaB: [fila, pronta] }, HOJE).map((i) => i.tipo);
-  assert.deepEqual(tipos, ['VENCIDO', 'D-30', 'DOC_VENCIDO', 'DOC_PENDENTE', 'D-90']);
+  c.docs_novos = [{ id: '1', nome: 'Termo Aditivo 01 (999999)' }];
+  const tipos = listarPendencias({ contratos: [a, b, c] }, HOJE).map((i) => i.tipo);
+  assert.deepEqual(tipos, ['VENCIDO', 'D-30', 'D-90', 'NOVO_DOC']);
 });
 
-test('RN05: technical certificate never appears in renewals', () => {
-  const f = novaFilaB('x');
-  assert.equal(f.checklist.length, 11);
-  assert.ok(!f.checklist.some((d) => /atestado/i.test(d.nome)));
-  assert.ok(novaFilaA().atestado);
-});
-
-test('RN06: authorization order in both queues', () => {
-  const feito = { concluido: true };
-  const nomes = ['Ana', 'Beto'];
-  assert.equal(podeMarcarPasso('B', { assinatura_contratos: feito }, 'diretores', { nomes }).ok, false);
-  const pad = { assinatura_contratos: feito, aval_juridico: feito };
-  assert.equal(podeMarcarPasso('B', pad, 'diretores', { nomes }).ok, true);
-  assert.equal(podeMarcarPasso('B', pad, 'diretores', { nomes: ['Ana', 'ana '] }).ok, false);
-  assert.equal(podeMarcarPasso('B', pad, 'assinatura_contratos', { concluir: false }).ok, false);
-  assert.equal(podeMarcarPasso('A', { instrucao_contratos: feito }, 'envio_selecao').ok, false);
-  assert.equal(podeConcluirEtapa('B', { pad }, 'pad').ok, false);
-  assert.equal(podeConcluirEtapa('B', { pad: { ...pad, diretores: feito } }, 'pad').ok, true);
-  assert.equal(podeConcluirRenovacao({ pad }).ok, false);
-  assert.equal(podeConcluirRenovacao({ pad: { ...pad, diretores: feito } }).ok, true);
-});
-
-test('RF05/RF08: audit log and value/CNPJ history', () => {
+test('audit log, value/CNPJ history and manual edit tracking', () => {
   const c = contrato({ valor: 100, gestor: 'Ana', cnpj: '11.222.333/0001-81', naturezas_despesa: lerNaturezas('3.3.90.39 - Serviços') });
   const db = { contratos: [c] };
-  salvarContrato(db, { id: c.id, valor: 120, gestor: 'Beto', cnpj: '11.444.777/0001-61', naturezas_despesa: lerNaturezas('3.3.90.39 - Serviços\n4.4.90.52') }, { usuario: 'u', doc: '99' });
+  salvarContrato(db, { id: c.id, valor: 120, gestor: 'Beto', cnpj: '11.444.777/0001-61', naturezas_despesa: lerNaturezas('3.3.90.39 - Serviços\n4.4.90.52') }, { manual: true, usuario: 'u', doc: '99' });
   const n = db.contratos[0];
   assert.deepEqual(n.log_auditoria.map((l) => l.campo), ['gestor', 'valor', 'naturezas_despesa']);
   assert.equal(n.log_auditoria[0].doc_sei, '99');
+  assert.ok(n.campos_editados.includes('gestor'));
   assert.deepEqual([n.historico_valor[0].de, n.historico_valor[0].para, n.historico_cnpj.length], [100, 120, 1]);
   salvarContrato(db, { id: c.id, objeto: 'x' });
   assert.equal(db.contratos[0].log_auditoria.length, 3);
+});
+
+test('auto-merge tracks N° SEI per field and preserves manual edits', () => {
+  const base = novoContrato({ sei: '0001.000123/2026-11', gestor: 'Maria Manual', campos_editados: ['gestor'] });
+  const r = mesclarExtracaoNoContrato(base, {
+    numero_contrato: { valor: '20/2026', trecho: 'Contrato 20/2026' },
+    gestor: { valor: 'Outro Gestor', trecho: 'Gestor: Outro Gestor' },
+    fiscal: { valor: 'Carlos Fiscal', trecho: 'Fiscal: Carlos Fiscal' },
+  }, { id: '701', numero_sei: '7012345', nome: 'Portaria de Designação (7012345)', marcarLido: true });
+  assert.equal(r.alterou, true);
+  assert.equal(r.contrato.numero_contrato, '20/2026');
+  assert.equal(r.contrato.gestor, 'Maria Manual');
+  assert.equal(r.contrato.fiscal, 'Carlos Fiscal');
+  assert.equal(r.contrato.doc_designacao, '7012345');
+  assert.equal(r.contrato.origens_sei.numero_contrato.numero_sei, '7012345');
+  assert.equal(r.contrato.documentos_sei.length, 1);
 });
 
 test('unique contract number, CNPJ and missing required fields', () => {
@@ -102,17 +119,9 @@ test('unique contract number, CNPJ and missing required fields', () => {
   assert.match(validarContrato(c, []).avisos.join(), /FORNECEDOR/);
 });
 
-test('RF06.2: promotion requires publication', () => {
-  const r = novaFilaA({ numero_contrato: '5/2026', data_celebracao: '2026-01-10', numero_processo: 'P1' });
-  assert.equal(promoverFilaA(r).ok, false);
-  r.etapas.publicacao = { concluida: true };
-  const { contrato: c } = promoverFilaA(r);
-  assert.deepEqual([c.status, c.tipo_vigencia, c.termino_vigencia, c.numero_processo], ['Vigente', '12m Inicial', '2027-01-09', 'P1']);
-});
-
-test('RF04.5: new amendments in the process tree are reported once', () => {
+test('new amendments in the process tree are reported once', () => {
   const c = contrato();
-  const docs = [{ id: '1', nome: 'Termo Aditivo 01 (123)' }, { id: '2', nome: 'Minuta de Termo Aditivo (124)' }, { id: '3', nome: 'Ofício (125)' }];
+  const docs = [{ id: '1', nome: 'Termo Aditivo 01 (123)', numero_sei: '123' }, { id: '2', nome: 'Minuta de Termo Aditivo (124)', numero_sei: '124' }, { id: '3', nome: 'Ofício (125)', numero_sei: '125' }];
   assert.equal(registrarArvore(c, docs), true);
   assert.deepEqual(c.docs_novos.map((d) => d.id), ['1']);
   tratarDocumento(c, '1');

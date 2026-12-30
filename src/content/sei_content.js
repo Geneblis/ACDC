@@ -1,6 +1,8 @@
 // Content script for SEI pages (classic script, no imports, no access to stored data).
-// Safety premise: it never opens a process by itself. It only reads what is on screen, and navigates
-// only when the user clicked a button in the panel.
+// Strictly non-intrusive & read-only:
+// - Never opens unread (red) processes by itself.
+// - Never reads document contents or saves data automatically when entering a process.
+// - Walks documents only on explicit user action, strictly locked to idProcEsperado.
 
 (() => {
   if (window.top !== window) return;
@@ -10,7 +12,6 @@
   // SEI's login lives in /sip/. There the script only shows the button: it never reads that page.
   const noLogin = location.pathname.startsWith('/sip/');
   if (noLogin && new URL(location.href).searchParams.get('sigla_sistema') !== 'SEI') return;
-  // The address pattern is generic, so confirm that the page really is SEI before doing anything.
   if (!noLogin && !temPesquisa && !$('#lnkInfraUnidade, #selInfraUnidades, #divInfraBarraSistema, #ifrArvore')) return;
 
   const url = new URL(location.href);
@@ -21,9 +22,18 @@
   const RE_PROCESSO = /\d[\d.-]{4,30}\/\d{4}(?:-\d{1,2})?/;
   const MAX_TEXTO = 400_000;
   const MAX_PDF = 25 * 1024 * 1024;
+  const MAX_PASTAS = 60;
   let confiavel = false;
 
   const enviar = (tipo, dados = {}) => chrome.runtime.sendMessage({ tipo, ...dados }).catch(() => null);
+
+  const extrairNumeroSei = (nome) => {
+    const s = String(nome || '').trim();
+    const paren = /\((\d{4,12})\)\s*$/.exec(s);
+    if (paren) return paren[1];
+    const fim = /\b(\d{6,12})\s*$/.exec(s);
+    return fim ? fim[1] : '';
+  };
 
   // Same-origin frames, at any depth (SEI 3 and 4 nest them differently).
   function quadros(doc = document, nivel = 0) {
@@ -37,7 +47,6 @@
   const documentos = () => [document, ...quadros().map((q) => q.doc).filter(Boolean)];
   const arvore = () => quadros().find((q) => q.elemento.id === 'ifrArvore')?.doc || null;
 
-  // RF01.3 — logged user and active unit.
   function lerSessao() {
     const u = $('#lnkUsuarioSistema');
     const un = $('#lnkInfraUnidade');
@@ -47,16 +56,50 @@
     };
   }
 
+  function listarPastasFechadas() {
+    const doc = arvore();
+    if (!doc?.body) return [];
+    const alvos = [...doc.querySelectorAll('a[id^="anchorPASTA"], a[onclick*="abrirPasta"], img[src*="mais"], img[id^="joinPASTA"], a[title*="Abrir Pasta"]')];
+    const vistos = new Set();
+    return alvos.filter((el) => {
+      const id = el.id || el.getAttribute('onclick') || el.outerHTML?.slice(0, 80);
+      if (vistos.has(id)) return false;
+      vistos.add(id);
+      const title = `${el.title || ''} ${el.alt || ''} ${el.getAttribute('onclick') || ''}`;
+      if (/fechar|menos/i.test(title) || /menos/i.test(el.getAttribute('src') || '')) return false;
+      return true;
+    });
+  }
+
   function lerArvore() {
     const doc = arvore();
     if (!doc?.body) return null;
     const nos = [...doc.querySelectorAll('a[id^="anchor"]')]
       .filter((a) => /^anchor\d+$/.test(a.id))
-      .map((a) => ({ id: a.id.slice(6), nome: a.textContent.trim() || a.title, elemento: a }))
+      .map((a) => {
+        const nome = a.textContent.trim() || a.title;
+        return { id: a.id.slice(6), nome, numero_sei: extrairNumeroSei(nome), elemento: a };
+      })
       .filter((n) => n.nome);
     if (!nos.length) return null;
     const raiz = nos.find((n) => n.id === idProc) || nos.find((n) => RE_PROCESSO.test(n.nome));
-    return { numero: RE_PROCESSO.exec(raiz?.nome || '')?.[0] || '', raiz, docs: nos.filter((n) => n !== raiz) };
+    return {
+      numero: RE_PROCESSO.exec(raiz?.nome || '')?.[0] || '',
+      raiz,
+      docs: nos.filter((n) => n !== raiz),
+      pastasFechadas: listarPastasFechadas().length,
+    };
+  }
+
+  function docAtivoNaArvore() {
+    const doc = arvore();
+    if (!doc) return { id: '', numero_sei: '', nome: 'Tela atual' };
+    const ativo = doc.querySelector('a.infraArvoreNoSelecionado, span.infraArvoreNoSelecionado a, a[id^="anchor"].infraArvoreNoSelecionado');
+    if (ativo) {
+      const nome = ativo.textContent.trim() || ativo.title || '';
+      return { id: /^anchor(\d+)$/.exec(ativo.id || '')?.[1] || '', numero_sei: extrairNumeroSei(nome), nome };
+    }
+    return { id: '', numero_sei: '', nome: 'Tela atual' };
   }
 
   const esperar = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -67,6 +110,45 @@
       await esperar(400);
     }
     return null;
+  }
+
+  function esperarLoadIframe(timeoutMs = 5000) {
+    const ifr = $('#ifrVisualizacao');
+    if (!ifr) return esperar(600);
+    return new Promise((ok) => {
+      let feito = false;
+      const finalizar = () => {
+        if (feito) return;
+        feito = true;
+        clearTimeout(t);
+        ifr.removeEventListener?.('load', finalizar);
+        setTimeout(ok, 350);
+      };
+      const t = setTimeout(finalizar, timeoutMs);
+      ifr.addEventListener?.('load', finalizar);
+    });
+  }
+
+  async function expandirPastasFechadas() {
+    let abertas = 0;
+    const clicadas = new Set();
+    for (let rodada = 0; rodada < 5 && abertas < MAX_PASTAS; rodada++) {
+      const pastas = listarPastasFechadas();
+      const novas = pastas.filter((el) => {
+        const chave = el.id || el.getAttribute('onclick') || '';
+        return chave && !clicadas.has(chave);
+      });
+      if (!novas.length) break;
+      for (const el of novas) {
+        if (abertas >= MAX_PASTAS) break;
+        const chave = el.id || el.getAttribute('onclick') || '';
+        clicadas.add(chave);
+        try { el.click(); abertas++; } catch { /* ignore */ }
+        await esperar(250);
+      }
+      await esperar(700);
+    }
+    return abertas;
   }
 
   // ---- Buttons and marks on the page -------------------------------------------------------------
@@ -127,14 +209,20 @@
     marcando = false;
   }
 
-  async function enviarArvore() {
+  // Passive notification only: never reads document contents or saves anything.
+  async function informarProcessoAberto() {
     const a = await aguardar(lerArvore);
-    if (a) enviar('ARVORE', { numero: a.numero, docs: a.docs.map(({ id, nome }) => ({ id, nome })) });
+    if (!a) return;
+    enviar('PROCESSO_ABERTO', {
+      idProc,
+      numero: a.numero,
+      totalDocs: a.docs.length,
+      totalPastasFechadas: a.pastasFechadas,
+    });
   }
 
-  // ---- Reading the current screen (RF03.6 / RF04.2 / RF04.3) ---------------------------------------
+  // ---- Reading the current screen -----------------------------------------------------------------
 
-  // "Label: value" lines for form screens, whose values are not part of the visible text.
   function lerFormularios(doc) {
     const linhas = [];
     for (const el of doc.querySelectorAll('input[type="text"], textarea, select')) {
@@ -151,22 +239,24 @@
 
   function enderecoDoPdf() {
     for (const { elemento, doc } of quadros().reverse()) {
-      const embed = doc?.querySelector('embed[type="application/pdf"], object[type="application/pdf"]');
+      const embed = doc?.querySelector('embed[type="application/pdf"], object[type="application/pdf"], iframe[src*="documento_download_anexo"], iframe[src*=".pdf"]');
       const candidato = embed?.src || embed?.data
-        || ((doc?.contentType === 'application/pdf' || /acao=documento_download_anexo|\.pdf(?:$|\?)/i.test(elemento.src)) && elemento.src);
+        || ((doc?.contentType === 'application/pdf' || /acao=documento_download_anexo|acao=documento_visualizar_anexo|\.pdf(?:$|\?)/i.test(elemento.src)) && elemento.src);
       if (candidato && candidato !== 'about:blank') return new URL(candidato, location.href);
     }
     return null;
   }
 
-  // Same document that is already on screen, from the same address, using the open session.
   async function lerPdf() {
     const endereco = enderecoDoPdf();
     if (!endereco || endereco.origin !== location.origin) return {};
-    const resp = await fetch(endereco, { credentials: 'same-origin', redirect: 'error' });
+    const resp = await fetch(endereco, { credentials: 'same-origin', redirect: 'follow' });
+    if (resp.url && new URL(resp.url).origin !== location.origin) {
+      return { erroPdf: 'PDF redirecionado para outro domínio; leitura bloqueada por segurança.' };
+    }
+    if (!resp.ok) return { erroPdf: `O SEI respondeu HTTP ${resp.status} ao ler o PDF.` };
     const blob = await resp.blob();
-    if (!resp.ok) return { erroPdf: 'O SEI não devolveu o arquivo.' };
-    if (blob.size > MAX_PDF) return { erroPdf: 'O PDF passa de 25 MB.' };
+    if (blob.size > MAX_PDF) return { erroPdf: 'PDF acima de 25 MB (limite de segurança local).' };
     if (await blob.slice(0, 5).text() !== '%PDF-') return {};
     const dataUrl = await new Promise((ok, falha) => {
       const l = new FileReader();
@@ -180,29 +270,94 @@
   async function lerTela() {
     const tree = arvore();
     const docs = documentos().filter((d) => d !== tree && d.body);
-    // On a process screen the top page only has SEI's menus.
     const uteis = noProcesso && docs.length > 1 ? docs.slice(1) : docs;
     const texto = uteis.flatMap((d) => [...lerFormularios(d), d.body.innerText]).join('\n').slice(0, MAX_TEXTO);
     let pdf = {};
     try { pdf = await lerPdf(); } catch { pdf = { erroPdf: 'Não foi possível ler o PDF aberto.' }; }
-    return { ok: true, texto, numero: lerArvore()?.numero || '', ...pdf };
+    return { ok: true, idProc, texto, numero: lerArvore()?.numero || '', doc: docAtivoNaArvore(), ...pdf };
   }
 
-  // ---- Assisted navigation (RF03) --------------------------------------------------------------------
-
-  function pesquisar(numero) {
-    const campo = $('#txtPesquisaRapida');
-    if (!campo?.form) return { ok: false, erro: 'Não encontrei a pesquisa rápida nesta tela do SEI.' };
-    campo.value = numero;
-    // Submit after answering, or leaving the page would drop the reply.
-    setTimeout(() => campo.form.requestSubmit(), 50);
-    return { ok: true };
-  }
+  // ---- Strict single-process step handlers -------------------------------------------------------
 
   const LINKS = {
     andamentos: ['#divConsultarAndamento a', 'a[href*="consultar_historico"]'],
     dados: ['a[href*="acao=procedimento_alterar&"]', 'a[href*="acao=procedimento_consultar&"]'],
   };
+  const acharLink = (destino) => documentos().flatMap((d) => (LINKS[destino] || []).map((s) => d.querySelector(s))).find(Boolean);
+
+  function checarMesmoProcesso(idProcEsperado) {
+    if (!noProcesso) return 'Abra um processo no SEI.';
+    if (idProcEsperado && idProc && idProc !== idProcEsperado) return 'Você saiu do processo em análise. Operação interrompida.';
+    return null;
+  }
+
+  async function listarArvoreMsg(msg) {
+    const erro = checarMesmoProcesso(msg.idProcEsperado);
+    if (erro) return { ok: false, erro };
+    let pastasAbertas = 0;
+    if (msg.expandirPastas) pastasAbertas = await expandirPastasFechadas();
+    const a = await aguardar(lerArvore);
+    if (!a) return { ok: false, erro: 'Não encontrei a árvore do processo.' };
+    return {
+      ok: true,
+      idProc,
+      numero: a.numero,
+      pastasAbertas,
+      pastasFechadasRestantes: a.pastasFechadas,
+      docs: a.docs.map(({ id, nome, numero_sei }) => ({ id, nome, numero_sei })),
+    };
+  }
+
+  async function lerPassoProcesso(msg) {
+    const erro = checarMesmoProcesso(msg.idProcEsperado);
+    if (erro) return { ok: false, erro };
+    const passo = msg.passo || {};
+    const a = await aguardar(lerArvore);
+    if (!a) return { ok: false, erro: 'Árvore do processo indisponível.' };
+
+    if (passo.tipo === 'dados') {
+      if (!acharLink('dados')) a.raiz?.elemento?.click?.();
+      const link = await aguardar(() => acharLink('dados'), 8);
+      if (!link) return { ok: true, pulado: true, motivo: 'Botão de dados não disponível.' };
+      const pLoad = esperarLoadIframe();
+      link.click();
+      await pLoad;
+    } else if (passo.tipo === 'andamentos') {
+      const link = await aguardar(() => acharLink('andamentos'), 8);
+      if (!link) return { ok: true, pulado: true, motivo: 'Botão de andamentos não disponível.' };
+      const pLoad = esperarLoadIframe();
+      link.click();
+      await pLoad;
+    } else if (passo.tipo === 'doc') {
+      const alvo = a.docs.find((d) => d.id === String(passo.id));
+      if (!alvo?.elemento) return { ok: true, pulado: true, motivo: 'Documento não encontrado na árvore.' };
+      const pLoad = esperarLoadIframe();
+      alvo.elemento.click();
+      await pLoad;
+    } else {
+      return { ok: false, erro: 'Passo inválido.' };
+    }
+
+    const erroApos = checarMesmoProcesso(msg.idProcEsperado);
+    if (erroApos) return { ok: false, erro: erroApos };
+    const tela = await lerTela();
+    return {
+      ...tela,
+      doc: passo.tipo === 'doc'
+        ? { id: String(passo.id), numero_sei: passo.numero_sei || '', nome: passo.nome || '' }
+        : { id: passo.tipo, numero_sei: '', nome: passo.tipo === 'dados' ? 'Dados do Processo' : 'Consultar Andamento' },
+    };
+  }
+
+  // ---- Assisted navigation ------------------------------------------------------------------------
+
+  function pesquisar(numero) {
+    const campo = $('#txtPesquisaRapida');
+    if (!campo?.form) return { ok: false, erro: 'Não encontrei a pesquisa rápida nesta tela do SEI.' };
+    campo.value = numero;
+    setTimeout(() => campo.form.requestSubmit(), 50);
+    return { ok: true };
+  }
 
   const semAcento = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   function ultimoContrato(a) {
@@ -210,10 +365,7 @@
     return lerArvore()?.docs.filter((d) => contem(d.nome, a.termos) && !contem(d.nome, a.ignorar)).at(-1)?.elemento;
   }
 
-  const acharLink = (destino) => documentos().flatMap((d) => (LINKS[destino] || []).map((s) => d.querySelector(s))).find(Boolean);
-
   async function executarNoProcesso(a) {
-    // SEI shows the process buttons only while the process itself, not a document, is selected in the tree.
     if (a.destino === 'dados' && !acharLink('dados')) (await aguardar(() => lerArvore()?.raiz))?.elemento.click();
     const alvo = await aguardar(() => (a.destino === 'contrato' ? ultimoContrato(a) : acharLink(a.destino)));
     if (alvo) {
@@ -231,7 +383,7 @@
   function avisar(texto) {
     const p = criarBotao('acdc-aviso', texto, 'Fechar aviso', () => p.remove());
     p.setAttribute('role', 'alert');
-    setTimeout(() => p.remove(), 10_000);
+    setTimeout(() => p.remove(), 8000);
   }
 
   async function navegar(a) {
@@ -250,7 +402,15 @@
       return false;
     }
     if (noLogin) return false;
-    const tarefa = msg.tipo === 'LER_TELA' ? lerTela() : msg.tipo === 'NAVEGAR' ? navegar(msg.acao) : null;
+    const tarefa = msg.tipo === 'LER_TELA'
+      ? lerTela()
+      : msg.tipo === 'LISTAR_ARVORE'
+        ? listarArvoreMsg(msg)
+        : msg.tipo === 'LER_PASSO_PROCESSO'
+          ? lerPassoProcesso(msg)
+          : msg.tipo === 'NAVEGAR'
+            ? navegar(msg.acao)
+            : null;
     if (!tarefa) return false;
     tarefa.then(responder, (e) => responder({ ok: false, erro: e.message }));
     return true;
@@ -264,14 +424,15 @@
       return;
     }
     const r = await enviar('SEI_PAGINA', { sessao: lerSessao(), idProc, temPesquisa });
-    if (!r?.ok) return; // another address: the panel asks the user before trusting it
+    if (!r?.ok) return;
     confiavel = true;
     mostrarContagem(r);
     if (acao === 'procedimento_controlar') lerControleProcessos();
     if (noProcesso) {
-      criarBotao('acdc-extrair', 'Extrair desta tela', 'Ler somente o conteúdo já aberto nesta tela do SEI', () => enviar('PEDIR_EXTRACAO'));
-      enviarArvore();
-      $('#ifrArvore')?.addEventListener('load', enviarArvore);
+      criarBotao('acdc-extrair-tela', 'Extrair desta tela', 'Ler somente o documento aberto agora (com confirmação linha por linha)', () => enviar('PEDIR_EXTRACAO', { modo: 'tela' }));
+      criarBotao('acdc-extrair', 'Analisar processo', 'Analisar contratos e aditivos deste processo aberto (com confirmação linha por linha)', () => enviar('PEDIR_EXTRACAO', { modo: 'processo' }));
+      informarProcessoAberto();
+      $('#ifrArvore')?.addEventListener?.('load', informarProcessoAberto);
     }
     if (r.acao) {
       const res = r.acao.destino === 'pesquisar' ? pesquisar(r.acao.numero) : await executarNoProcesso(r.acao);

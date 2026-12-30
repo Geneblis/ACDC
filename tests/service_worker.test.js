@@ -50,9 +50,12 @@ test('new processes: unread contract process is counted until it is opened', asy
   assert.equal(badge.texto, '1');
 });
 
-test('a new amendment in the tree becomes an alert on the right contract', async () => {
-  await enviar({ tipo: 'ARVORE', numero: SEI, docs: [{ id: '503', nome: 'Termo Aditivo 01 (7000503)' }, { id: 'zz', nome: 'Aditivo' }] }, pagina());
-  assert.deepEqual((await carregar()).contratos[0].docs_novos, [{ id: '503', nome: 'Termo Aditivo 01 (7000503)' }]);
+test('open process notification stores light metadata without auto-saving contracts', async () => {
+  const antes = (await carregar()).contratos.length;
+  await enviar({ tipo: 'PROCESSO_ABERTO', idProc: '101', numero: SEI, totalDocs: 72, totalPastasFechadas: 3 }, pagina());
+  const p = (await chrome.storage.session.get('processoAberto')).processoAberto;
+  assert.deepEqual([p.idProc, p.numero, p.totalDocs, p.totalPastasFechadas], ['101', SEI, 72, 3]);
+  assert.equal((await carregar()).contratos.length, antes);
 });
 
 test('navigation: search first, then act when the process opens; throttled', async () => {

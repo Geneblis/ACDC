@@ -1,8 +1,9 @@
 // Small DOM helpers. Text always goes through textContent/append, never innerHTML.
 
 export function h(tag, props = {}, ...filhos) {
-  const { attrs = {}, ...resto } = props;
+  const { attrs = {}, style, ...resto } = props;
   const el = Object.assign(document.createElement(tag), resto);
+  if (style && typeof style === 'object') Object.assign(el.style, style);
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
   el.append(...filhos.flat().filter((x) => x != null && x !== false && x !== ''));
   return el;
@@ -10,7 +11,31 @@ export function h(tag, props = {}, ...filhos) {
 
 export const botao = (texto, onclick, classe = 'mini', props = {}) => h('button', { type: 'button', className: `btn ${classe}`, onclick, ...props }, texto);
 
-export const campo = (texto, controle) => h('label', { className: 'campo' }, h('span', {}, texto), controle);
+export const campo = (texto, controle, dica = '', extra = null) => h('label', { className: 'campo' },
+  h('span', { className: 'campo-rotulo' }, texto, extra),
+  controle,
+  dica && h('small', { className: 'campo-dica' }, dica));
+
+export const pilula = (texto, classe = 'neutro', props = {}) => h('span', { className: `pill pill-${classe}`, ...props }, texto);
+
+export function barraProgresso(atual, total, classe = 'azul', legenda = '') {
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round((atual / total) * 100))) : 0;
+  return h('div', { className: 'progresso' },
+    h('div', { className: 'progresso-trilha', attrs: { role: 'progressbar', 'aria-valuenow': atual, 'aria-valuemin': 0, 'aria-valuemax': total } },
+      h('div', { className: `progresso-barra ${classe}`, style: { width: `${pct}%` } })),
+    legenda && h('span', { className: 'progresso-legenda' }, legenda));
+}
+
+export const dicaBox = (titulo, texto, variante = 'info', ...extras) => h('div', { className: `dica-box dica-${variante}` },
+  titulo && h('strong', { className: 'dica-titulo' }, titulo),
+  texto && h('p', { className: 'dica-texto' }, texto),
+  ...extras);
+
+export function kpiCard(valor, rotulo, variante = 'neutro', onclick = null) {
+  const tag = onclick ? 'button' : 'div';
+  const props = { className: `kpi kpi-${variante}${onclick ? ' kpi-btn' : ''}`, ...(onclick ? { type: 'button', onclick } : {}) };
+  return h(tag, props, h('span', { className: 'kpi-valor' }, String(valor)), h('span', { className: 'kpi-rotulo' }, rotulo));
+}
 
 export function selectEl(opcoes, valor, props = {}, vazio = '—') {
   const lista = valor && !opcoes.includes(valor) ? [...opcoes, valor] : opcoes;

@@ -132,6 +132,179 @@ export function extrairRecebimento(texto) {
 export const textoRecebimento = (r) => (r?.data
   ? `${formatBR(r.data)} ${r.hora} (${r.dia_semana})${r.unidade_remetente ? `, de ${r.unidade_remetente}` : ''}` : '');
 
+export function extrairNumeroSeiDoc(nome) {
+  const s = String(nome || '').trim();
+  const paren = /\((\d{4,12})\)\s*$/.exec(s);
+  if (paren) return paren[1];
+  const fim = /\b(\d{6,12})\s*$/.exec(s);
+  return fim ? fim[1] : '';
+}
+
+export const CATEGORIAS_DOC = [
+  'Contrato Inicial',
+  'Termo Aditivo',
+  'Prorrogação',
+  'Apostilamento',
+  'DDO',
+  'Designação',
+  'Publicação',
+  'Outro',
+  'Ignorar',
+];
+
+export function classificarDocumento(nome = '', texto = '') {
+  const n = String(nome || '').toLowerCase();
+  const inicio = String(texto || '').slice(0, 2000).toLowerCase();
+  if (/minuta|modelo|rascunho/.test(n)) return 'Ignorar';
+  if (/termo\s+aditivo|\baditivo\b|\bta\s*\d/.test(n)) return 'Termo Aditivo';
+  if (/prorroga[çc][ãa]o|renova[çc][ãa]o/.test(n)) return 'Prorrogação';
+  if (/apostilamento/.test(n)) return 'Apostilamento';
+  if (/\bddo\b|disponibilidade\s+or[çc]ament/.test(n)) return 'DDO';
+  if (/portaria|designa[çc][ãa]o|gestor|fiscal/.test(n)) return 'Designação';
+  if (/publica[çc][ãa]o|extrato|\bdoe\b/.test(n)) return 'Publicação';
+  if (/contrato\s+(?:administrativo|n|de\s+)|\bcontrato\b/.test(n)) return 'Contrato Inicial';
+  if (/termo\s+aditivo/.test(inicio)) return 'Termo Aditivo';
+  if (/apostilamento/.test(inicio)) return 'Apostilamento';
+  if (/declara[çc][ãa]o\s+de\s+disponibilidade\s+or[çc]ament/.test(inicio)) return 'DDO';
+  if (/contrato\s+administrativo/.test(inicio)) return 'Contrato Inicial';
+  return 'Outro';
+}
+
+const DATA_CURTA = String.raw`(${DATA})`;
+
+function extrairTaProximo(trechoTxt, nomeDoc = '') {
+  const fontes = [trechoTxt, nomeDoc];
+  for (const f of fontes) {
+    const m = /(\d{1,2})\s*[º°ªo]?\s*(?:termo\s+aditivo|aditivo|\bta\b)/i.exec(f || '')
+      || /(?:termo\s+aditivo|\bta\b)\s*(?:n[º°o.]{0,3}\s*)?(\d{1,2}(?:\s*\/\s*\d{4})?)/i.exec(f || '');
+    if (m) return `${m[1].replace(/\s/g, '')}º TA`;
+  }
+  return '';
+}
+
+function extrairMesesProximo(txt) {
+  const m = /(?:por(?:\s+mais)?|prazo(?:\s+de)?|vig[êe]ncia(?:\s+de)?|per[íi]odo(?:\s+de)?)\s{0,20}(\d{1,3})\s*(?:\([^)]{1,30}\)\s*)?(m[eê]s(?:es)?|anos?)\b/i.exec(txt || '');
+  return m ? Number(m[1]) * (/ano/i.test(m[2]) ? 12 : 1) : '';
+}
+
+function extrairValorProximo(txt) {
+  const m = /R\$\s*(\d[\d.]{0,20},\d{2})/.exec(txt || '');
+  return m ? Number(m[1].replace(/\./g, '').replace(',', '.')) : '';
+}
+
+// Finds ALL vigência/prorrogação/aditivo occurrences inside a text (HTML or a single PDF page).
+export function extrairVigenciasEAditivos(texto, meta = {}) {
+  const t = norm(texto);
+  const achados = [];
+  const vistos = new Set();
+  const baseTipo = classificarDocumento(meta.nome_doc || '', t);
+  const tipoPadrao = ['Termo Aditivo', 'Prorrogação', 'Apostilamento', 'Contrato Inicial'].includes(baseTipo)
+    ? baseTipo
+    : 'Vigência';
+
+  const padroes = [
+    {
+      re: new RegExp(String.raw`(?:vig[êe]ncia|per[íi]odo|prorroga[çc][ãa]o|prorrogad[oa]|a\s+contar\s+de|in[íi]cio(?:\s+em)?|prazo)[^.;\n]{0,120}?${DATA_CURTA}\s*(?:a|at[ée]|e(?:\s+t[ée]rmino\s+(?:em)?)?)\s*${DATA_CURTA}`, 'gi'),
+      modo: 'periodo',
+    },
+    {
+      re: new RegExp(String.raw`(?:prorrogad[oa]\s+at[ée]|vigente\s+at[ée]|t[ée]rmino\s+(?:da\s+vig[êe]ncia\s+)?(?:em|:)?|data\s+(?:de\s+)?t[ée]rmino\s*:?)\s{0,25}${DATA_CURTA}`, 'gi'),
+      modo: 'termino',
+    },
+    {
+      re: /(?:prorroga(?:r|ndo|do|da|[çc][ãa]o)|adita(?:r|do|da|mento)|renova(?:r|do|da|[çc][ãa]o))[^.;\n]{0,90}?por(?:\s+mais)?\s+(\d{1,3})\s*(?:\([^)]{1,30}\)\s*)?(m[eê]s(?:es)?|anos?)\b/gi,
+      modo: 'meses',
+    },
+  ];
+
+  const adicionar = (item, idx, len) => {
+    const tr = trecho(t, idx, len);
+    const ta = item.ta || extrairTaProximo(tr, meta.nome_doc);
+    const meses = item.meses || extrairMesesProximo(tr) || '';
+    const valor = item.valor !== '' && item.valor != null ? item.valor : extrairValorProximo(tr);
+    const chave = `${item.inicio || ''}|${item.termino || ''}|${meses}|${ta}`;
+    if (vistos.has(chave)) return;
+    if (!item.inicio && !item.termino && !meses) return;
+    vistos.add(chave);
+    const tipo = /prorroga|adit|renova/i.test(tr) && tipoPadrao === 'Vigência'
+      ? (ta ? 'Termo Aditivo' : 'Prorrogação')
+      : tipoPadrao;
+    achados.push({
+      tipo,
+      ta,
+      inicio: item.inicio || '',
+      termino: item.termino || '',
+      meses: meses === '' ? '' : Number(meses),
+      valor,
+      data_assinatura: item.data_assinatura || '',
+      numero_sei: String(meta.numero_sei || ''),
+      nome_doc: String(meta.nome_doc || ''),
+      pagina: meta.pagina || null,
+      trecho: tr.slice(0, 240),
+    });
+  };
+
+  for (const p of padroes) {
+    for (const m of t.matchAll(p.re)) {
+      if (p.modo === 'periodo') {
+        const inicio = parseBR(m[1]);
+        const termino = parseBR(m[2]);
+        if (inicio && termino && termino > inicio) adicionar({ inicio, termino }, m.index, m[0].length);
+      } else if (p.modo === 'termino') {
+        const termino = parseBR(m[1]);
+        if (termino) adicionar({ termino }, m.index, m[0].length);
+      } else if (p.modo === 'meses') {
+        const meses = Number(m[1]) * (/ano/i.test(m[2]) ? 12 : 1);
+        if (meses > 0 && meses <= 120) adicionar({ meses }, m.index, m[0].length);
+      }
+      if (achados.length >= 25) break;
+    }
+    if (achados.length >= 25) break;
+  }
+
+  return achados;
+}
+
+// Extracts all field candidates + all vigência/prorrogação entries from one text (or PDF page).
+export function extrairCandidatosDocumento(texto, meta = {}) {
+  const base = extrairCamposContrato(texto);
+  const campos = Object.entries(base).map(([key, r]) => ({
+    key,
+    valor: r.valor,
+    numero_sei: String(meta.numero_sei || ''),
+    nome_doc: String(meta.nome_doc || ''),
+    pagina: meta.pagina || null,
+    trecho: String(r.trecho || '').slice(0, 240),
+  }));
+  const prorrogacoes = extrairVigenciasEAditivos(texto, meta);
+  return {
+    categoria_sugerida: classificarDocumento(meta.nome_doc || '', texto),
+    campos,
+    prorrogacoes,
+  };
+}
+
+export function extrairGestor(texto) {
+  const t = norm(texto);
+  const m = /gestor(?:\s+do\s+contrato)?\s*[:\-–]\s*([^\n,;()]{3,80})/i.exec(t)
+    || /designa(?:r|do|da)?\s+(?:o\(a\)\s+servidor\(a\)\s+)?([^\n,;()]{3,80}?)\s+(?:como|para)\s+gestor/i.exec(t);
+  return m ? achado(m[1].trim(), t, m) : null;
+}
+
+export function extrairFiscal(texto) {
+  const t = norm(texto);
+  const m = /fiscal(?:\s+(?:t[ée]cnico|operacional|administrativo|do\s+contrato))?\s*[:\-–]\s*([^\n,;()]{3,80})/i.exec(t)
+    || /designa(?:r|do|da)?\s+(?:o\(a\)\s+servidor\(a\)\s+)?([^\n,;()]{3,80}?)\s+(?:como|para)\s+fiscal/i.exec(t);
+  return m ? achado(m[1].trim(), t, m) : null;
+}
+
+export function extrairDataPublicacao(texto) {
+  const t = norm(texto);
+  const m = new RegExp(String.raw`(?:publicad[oa]\s+(?:no\s+doe(?:-pe)?\s+)?em|data\s+(?:da\s+)?publica[çc][ãa]o)[^0-9]{0,40}(${DATA})`, 'i').exec(t);
+  const valor = m && parseBR(m[1]);
+  return valor ? achado(valor, t, m) : null;
+}
+
 export function extrairCamposContrato(texto) {
   const periodo = extrairPeriodo(texto);
   return Object.fromEntries(
@@ -145,9 +318,12 @@ export function extrairCamposContrato(texto) {
       valor: extrairValor(texto),
       naturezas_despesa: extrairNaturezas(texto),
       data_celebracao: extrairDataAssinatura(texto),
+      data_publicacao: extrairDataPublicacao(texto),
       vigencia_meses: extrairVigencia(texto),
       inicio_vigencia: periodo?.inicio,
       termino_vigencia: periodo?.termino,
+      gestor: extrairGestor(texto),
+      fiscal: extrairFiscal(texto),
       contatos: extrairContatos(texto),
       ultimo_recebimento_sei: extrairRecebimento(texto),
     }).filter(([, resultado]) => resultado),

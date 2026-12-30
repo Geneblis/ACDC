@@ -1,13 +1,17 @@
-// Settings read by every module. The defaults below work for any institution; the user's own sectors and
-// contract limits are typed in the "Ajustes" screen, kept with the local data and applied by aplicarAjustes().
+// Settings read by every module. The defaults below work for any institution; the user's own sectors,
+// expense codes, extraction options and contract limits are typed in "Ajustes", kept locally and applied by aplicarAjustes().
 
 const VIGENCIA_PADRAO = { limite_meses: 60, ciclo_meses: 12, max_aditivos: 4 };
+const EXTRACAO_PADRAO = { auto_entrar: false, intervalo_ms: 1500, escopo_padrao: 'relevantes', abrir_pastas: true };
 const RE_EMAIL = /^[\w.+-]{1,64}@[\w-]{1,63}(\.[\w-]{1,63}){1,5}$/;
 
 export const CFG = {
   // { sigla, nome, termos: [], email, avisos: receives every alert e-mail }
   setores: [],
+  // Auxiliary 1:N catalog: { codigo, descricao }
+  naturezas: [],
   vigencia: { ...VIGENCIA_PADRAO },
+  extracao: { ...EXTRACAO_PADRAO },
   modalidades: [
     'Pregão Eletrônico',
     'Pregão Presencial',
@@ -17,12 +21,10 @@ export const CFG = {
     'Adesão a Ata',
     'Outra',
   ],
-  alertas: { ordinaria: [90, 30, 3], ultimo_ciclo: [90, 60, 3], documento_pendente_dias: 30 },
+  alertas: { ordinaria: [90, 30, 3], ultimo_ciclo: [90, 60, 3] },
   normas: {
     RN01: 'A vigência total não pode ultrapassar o limite configurado, contado da data de celebração (referência: art. 71 da Lei nº 13.303/2016).',
-    RN04: 'Último ciclo: a renovação ordinária está bloqueada. Planeje uma nova contratação.',
-    RN05: 'O Atestado de Capacidade Técnica já integra o processo original e não é pedido na renovação.',
-    RN06: 'A autorização de despesa segue uma ordem obrigatória de assinaturas.',
+    RN04: 'Último ciclo: a renovação ordinária está bloqueada.',
   },
   termos: {
     contrato: [
@@ -39,58 +41,52 @@ export const CFG = {
       'renovação',
     ],
     novos_documentos: ['aditivo', 'apostilamento', 'designação de gestor', 'designação de fiscal'],
+    docs_relevantes: [
+      'contrato',
+      'aditivo',
+      'prorrogação',
+      'apostilamento',
+      'vigência',
+      'portaria',
+      'designação',
+      'gestor',
+      'fiscal',
+      'ddo',
+      'orçament',
+      'disponibilidade',
+      'publicação',
+      'extrato',
+      'doe',
+    ],
     documento_contrato: ['contrato', 'termo aditivo'],
     ignorar: ['minuta', 'extrato'],
   },
-  documentos_renovacao: [
-    { id: 'carta_anuencia', nome: 'Carta de anuência, manifestando interesse na renovação' },
-    { id: 'procuracao', nome: 'Procuração, quando aplicável' },
-    { id: 'estatuto_contrato_social', nome: 'Estatuto Social ou Contrato Social atualizado' },
-    { id: 'decl_fatos_impeditivos', nome: 'Declaração de inexistência de fatos impeditivos' },
-    { id: 'decl_art7_xxxiii', nome: 'Declaração de cumprimento do art. 7º, XXXIII, da Constituição Federal' },
-    { id: 'certidao_conjunta_federal', nome: 'Certidão Conjunta de Débitos Federais' },
-    { id: 'crf_fgts', nome: 'Certificado de Regularidade do FGTS (CRF)' },
-    { id: 'cndt', nome: 'Certidão Negativa de Débitos Trabalhistas (CNDT)' },
-    { id: 'regularidade_estadual', nome: 'Certidão de Regularidade Fiscal Estadual' },
-    { id: 'regularidade_municipal', nome: 'Certidão de Regularidade Fiscal Municipal' },
-    { id: 'falencia_concordata', nome: 'Certidão Negativa de Falência e Concordata' },
-  ],
-  documento_exclusivo_nova: { id: 'atestado_capacidade_tecnica', nome: 'Atestado de Capacidade Técnica' },
-  etapas_nova: [
-    { id: 'abertura', nome: 'Abertura do Processo' },
-    { id: 'sc', nome: 'Solicitação de Compra', responsavel: 'Setor Responsável' },
-    { id: 'tr', nome: 'Termo de Referência', responsavel: 'Setor Responsável' },
-    { id: 'pesquisa_precos', nome: 'Pesquisa de Preços / Mapa de Vantajosidade / Planilha Orçamentária', responsavel: 'Setor de Contratos' },
-    { id: 'ddo', nome: 'Declaração de Disponibilidade Orçamentária', responsavel: 'Financeiro' },
-    { id: 'enquadramento', nome: 'Enquadramento' },
-    { id: 'pad', nome: 'Autorização de Despesa' },
-    { id: 'parecer', nome: 'Parecer Jurídico e Saneamento', responsavel: 'Jurídico' },
-    { id: 'selecao_cpl', nome: 'Seleção de Fornecedor', responsavel: 'Comissão de Licitação' },
-    { id: 'assinatura', nome: 'Assinatura do Instrumento' },
-    { id: 'publicacao', nome: 'Publicação no Diário Oficial', responsavel: 'Jurídico' },
-  ],
-  etapas_renovacao: [
-    { id: 'atesto_gestor', nome: 'Atesto do Gestor', responsavel: 'Gestor' },
-    { id: 'vantajosidade', nome: 'Mapa de Vantajosidade / Planilha Orçamentária', responsavel: 'Setor de Contratos' },
-    { id: 'ddo', nome: 'Declaração de Disponibilidade Orçamentária', responsavel: 'Financeiro' },
-    { id: 'parecer', nome: 'Parecer Jurídico e Saneamento', responsavel: 'Jurídico' },
-    { id: 'pad', nome: 'Autorização de Despesa' },
-    { id: 'assinatura_ta', nome: 'Assinatura do Termo Aditivo' },
-    { id: 'publicacao', nome: 'Publicação no Diário Oficial', responsavel: 'Jurídico' },
-  ],
-  assinaturas: {
-    nova: [
-      { id: 'instrucao_contratos', nome: 'Instrução do Setor de Contratos' },
-      { id: 'diretores', nome: 'Assinatura das autoridades competentes', assinantes: 2 },
-      { id: 'envio_selecao', nome: 'Envio à seleção de fornecedor / Jurídico' },
-    ],
-    renovacao: [
-      { id: 'assinatura_contratos', nome: 'Assinatura do Setor de Contratos' },
-      { id: 'aval_juridico', nome: 'Aval do Jurídico' },
-      { id: 'diretores', nome: 'Assinatura das autoridades competentes', assinantes: 2 },
-    ],
-  },
 };
+
+export const SETORES_PADRAO_AGE = [
+  { sigla: 'GERAD', nome: 'Gerência de Administração / Contratos', termos: ['contratos', 'administração', 'aditivo', 'renovação'], email: '', avisos: true },
+  { sigla: 'GPLAD/OUVIDORIA', nome: 'Gerência de Planejamento, Administração e Ouvidoria', termos: ['gplad', 'ouvidoria', 'planejamento', 'ddo'], email: '', avisos: false },
+  { sigla: 'RH', nome: 'Recursos Humanos', termos: ['recursos humanos', 'pessoal', 'gestão de pessoas'], email: '', avisos: false },
+  { sigla: 'GECOI', nome: 'Gerência de Controle Interno', termos: ['controle interno', 'auditoria'], email: '', avisos: false },
+  { sigla: 'ASCOM', nome: 'Assessoria de Comunicação', termos: ['comunicação', 'imprensa', 'publicidade'], email: '', avisos: false },
+  { sigla: 'SUTIC', nome: 'Superintendência de Tecnologia da Informação e Comunicação', termos: ['ti', 'tic', 'tecnologia', 'sistemas', 'informática'], email: '', avisos: false },
+  { sigla: 'SUPEN', nome: 'Superintendência de Engenharia e Projetos', termos: ['engenharia', 'obras', 'manutenção'], email: '', avisos: false },
+  { sigla: 'SUOPE', nome: 'Superintendência de Operações', termos: ['operações', 'operacional'], email: '', avisos: false },
+  { sigla: 'SUCRE', nome: 'Superintendência de Crédito', termos: ['crédito', 'fomento', 'financiamento'], email: '', avisos: false },
+  { sigla: 'ASJUR', nome: 'Assessoria Jurídica', termos: ['jurídico', 'sujur', 'parecer', 'doe'], email: '', avisos: false },
+  { sigla: 'PRESI', nome: 'Presidência', termos: ['presidência', 'diretoria', 'gabinete'], email: '', avisos: false },
+  { sigla: 'SUFIN', nome: 'Superintendência Financeira', termos: ['financeiro', 'orçamento', 'ddo'], email: '', avisos: false },
+];
+
+export const NATUREZAS_PADRAO_AGE = [
+  { codigo: '3.3.90.30', descricao: 'Material de consumo' },
+  { codigo: '3.3.90.35', descricao: 'Serviços de consultoria' },
+  { codigo: '3.3.90.36', descricao: 'Outros serviços de terceiros - pessoa física' },
+  { codigo: '3.3.90.39', descricao: 'Outros serviços de terceiros - pessoa jurídica' },
+  { codigo: '3.3.90.40', descricao: 'Serviços de tecnologia da informação e comunicação - PJ' },
+  { codigo: '3.3.90.47', descricao: 'Obrigações tributárias e contributivas' },
+  { codigo: '4.4.90.52', descricao: 'Equipamentos e material permanente' },
+];
 
 const ehObjeto = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const texto = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -109,12 +105,22 @@ export function lerSetor({ sigla, nome, termos, email, avisos }) {
   return s;
 }
 
+// Reads one expense nature (table 1:N) typed by the user. Throws a clear message on invalid input.
+export function lerNatureza({ codigo, descricao }) {
+  const n = { codigo: texto(codigo, 40), descricao: texto(descricao, 200) };
+  if (!n.codigo || !/^[\p{L}\p{N}.\-_/]+$/u.test(n.codigo)) {
+    throw new Error('Informe um código válido para a natureza de despesa (ex.: 3.3.90.39).');
+  }
+  return n;
+}
+
 const inteiro = (v, min, max, padrao) => (Number.isInteger(Number(v)) && v !== '' && v != null && Number(v) >= min && Number(v) <= max ? Number(v) : padrao);
 
-// Stored or imported settings -> safe settings. Invalid sectors are dropped.
+// Stored or imported settings -> safe settings. Invalid sectors/expense codes are dropped.
 export function sanearAjustes(bruto) {
   const b = ehObjeto(bruto) ? bruto : {};
   const v = ehObjeto(b.vigencia) ? b.vigencia : {};
+  const ex = ehObjeto(b.extracao) ? b.extracao : {};
   const setores = new Map();
   for (const x of Array.isArray(b.setores) ? b.setores.slice(0, 500) : []) {
     try {
@@ -122,12 +128,26 @@ export function sanearAjustes(bruto) {
       setores.set(s.sigla.toLowerCase(), s);
     } catch { /* invalid entry */ }
   }
+  const naturezas = new Map();
+  for (const x of Array.isArray(b.naturezas) ? b.naturezas.slice(0, 500) : []) {
+    try {
+      const n = lerNatureza(x);
+      naturezas.set(n.codigo.toLowerCase(), n);
+    } catch { /* invalid entry */ }
+  }
   return {
     setores: [...setores.values()],
+    naturezas: [...naturezas.values()],
     vigencia: {
       limite_meses: inteiro(v.limite_meses, 1, 600, VIGENCIA_PADRAO.limite_meses),
       ciclo_meses: inteiro(v.ciclo_meses, 1, 600, VIGENCIA_PADRAO.ciclo_meses),
       max_aditivos: inteiro(v.max_aditivos, 0, 50, VIGENCIA_PADRAO.max_aditivos),
+    },
+    extracao: {
+      auto_entrar: typeof ex.auto_entrar === 'boolean' ? ex.auto_entrar : EXTRACAO_PADRAO.auto_entrar,
+      intervalo_ms: inteiro(ex.intervalo_ms, 800, 10000, EXTRACAO_PADRAO.intervalo_ms),
+      escopo_padrao: ex.escopo_padrao === 'todos' ? 'todos' : 'relevantes',
+      abrir_pastas: typeof ex.abrir_pastas === 'boolean' ? ex.abrir_pastas : EXTRACAO_PADRAO.abrir_pastas,
     },
   };
 }

@@ -1,6 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extrairCamposContrato, extrairRecebimento, extrairValidade, parseTooltip } from '../src/lib/extractors.js';
+import {
+  extrairCamposContrato, extrairRecebimento, extrairValidade, extrairNumeroSeiDoc,
+  extrairVigenciasEAditivos, extrairCandidatosDocumento, classificarDocumento, parseTooltip,
+} from '../src/lib/extractors.js';
+
+test('extracts multiple renewals/amendments and classifies documents', () => {
+  assert.equal(classificarDocumento('1º Termo Aditivo (700111)'), 'Termo Aditivo');
+  assert.equal(classificarDocumento('Minuta de Aditivo (700112)'), 'Ignorar');
+  assert.equal(classificarDocumento('DDO 12/2026 (700113)'), 'DDO');
+  const txt = [
+    '1º Termo Aditivo: prorrogação por mais 12 (doze) meses, a contar de 01/01/2025 até 31/12/2025.',
+    '2º Termo Aditivo: vigência com início em 01/01/2026 e término em 31/12/2026, valor R$ 5.000,00.',
+  ].join(' ');
+  const lista = extrairVigenciasEAditivos(txt, { numero_sei: '7012345', nome_doc: 'Histórico Aditivos (7012345)', pagina: 3 });
+  assert.ok(lista.length >= 2);
+  assert.ok(lista.some((x) => x.inicio === '2025-01-01' && x.termino === '2025-12-31'));
+  assert.ok(lista.some((x) => x.inicio === '2026-01-01' && x.termino === '2026-12-31' && x.pagina === 3));
+  const cand = extrairCandidatosDocumento(txt, { numero_sei: '7012345', nome_doc: 'Histórico', pagina: 3 });
+  assert.ok(cand.prorrogacoes.length >= 2);
+});
+
+test('extracts SEI document number, gestor, fiscal and publication date', () => {
+  assert.equal(extrairNumeroSeiDoc('Contrato Administrativo 020/2026 (7012345)'), '7012345');
+  assert.equal(extrairNumeroSeiDoc('Termo Aditivo 7098765'), '7098765');
+  const c = extrairCamposContrato('Gestor: João Silva\nFiscal Técnico: Maria Souza\nPublicado no DOE-PE em 15/03/2026.');
+  assert.equal(c.gestor.valor, 'João Silva');
+  assert.equal(c.fiscal.valor, 'Maria Souza');
+  assert.equal(c.data_publicacao.valor, '2026-03-15');
+});
 
 test('extracts contract fields and includes source excerpts for manual review', () => {
   const texto = [

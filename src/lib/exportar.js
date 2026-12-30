@@ -35,35 +35,6 @@ export function linhasInventario(contratos) {
   ];
 }
 
-const etapa = (e) => (e?.concluida ? `Concluída ${fmt(e.conclusao || '')}`.trim() : e?.inicio ? `Iniciada ${fmt(e.inicio)}` : 'Pendente');
-
-export function linhasFilaA(filaA) {
-  return [
-    ['SEI', 'Nº processo', 'Fornecedor', 'CNPJ', 'Objeto', 'Setor responsável', 'Status', CFG.documento_exclusivo_nova.nome, ...CFG.etapas_nova.map((e) => e.nome)],
-    ...filaA.map((r) => [
-      r.sei, r.numero_processo, r.fornecedor, r.cnpj, r.objeto, r.setor_responsavel, r.status, r.atestado?.status || 'Pendente',
-      ...CFG.etapas_nova.map((e) => etapa(r.etapas?.[e.id])),
-    ]),
-  ];
-}
-
-export function linhasFilaB(filaB, contratos) {
-  return [
-    ['Contrato', 'Fornecedor', 'Status', ...CFG.documentos_renovacao.map((d) => d.nome), ...CFG.etapas_renovacao.map((e) => e.nome)],
-    ...filaB.map((r) => {
-      const c = contratos.find((x) => x.id === r.contrato_id) || {};
-      return [
-        c.numero_contrato, c.fornecedor, r.status,
-        ...CFG.documentos_renovacao.map((d) => {
-          const doc = (r.checklist || []).find((x) => x.id === d.id);
-          return doc ? `${doc.status}${doc.data_validade ? ` até ${fmt(doc.data_validade)}` : ''}` : '';
-        }),
-        ...CFG.etapas_renovacao.map((e) => etapa(r.etapas?.[e.id])),
-      ];
-    }),
-  ];
-}
-
 export function baixar(nome, conteudo, mime = 'text/csv;charset=utf-8') {
   const url = URL.createObjectURL(conteudo instanceof Blob ? conteudo : new Blob([conteudo], { type: mime }));
   const a = Object.assign(document.createElement('a'), { href: url, download: nome });
@@ -79,8 +50,6 @@ export function emailsDe(texto) {
 
 const providencia = (item) => {
   if (item.tipo === 'NOVO_DOC') return `O documento "${item.doc_nome}" foi incluído no processo e ainda não foi registrado.`;
-  if (item.tipo === 'DOC_VENCIDO') return `O documento "${item.doc_nome}" está vencido e precisa ser reapresentado.`;
-  if (item.tipo === 'DOC_PENDENTE') return `Ainda estão pendentes: ${item.doc_nome}.`;
   if (item.dias < 0) return 'A vigência terminou. Solicitamos a regularização imediata.';
   if (item.ultimoCiclo) return 'O contrato está no último ciclo e não admite renovação ordinária. Solicitamos o planejamento de nova contratação.';
   if (item.dias <= 3) return 'Alerta máximo: há risco de interrupção ou extinção do contrato.';
@@ -88,12 +57,12 @@ const providencia = (item) => {
   return 'Solicitamos a abertura do processo de renovação e o atesto do gestor.';
 };
 
-// RF09.3 — pre-filled alert e-mail for a pending item.
+// Pre-filled alert e-mail for a pending item.
 export function montarEmail(item, c = {}) {
   const d = item.dias;
   const vigencia = d < 0 ? `venceu há ${-d} dia(s)` : d === 0 ? 'vence hoje' : `vence em ${d} dia(s)`;
   const ident = `${c.numero_contrato || 's/n'} (${c.fornecedor || 'fornecedor não informado'})`;
-  const doContrato = d != null && item.tipo !== 'DOC_VENCIDO';
+  const doContrato = d != null;
   const corpo = [
     'Prezados,',
     '',
