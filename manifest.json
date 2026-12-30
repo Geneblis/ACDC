@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "AC/DC — Assistente Cooperativo De Contratos",
+  "name": "AC/DC — Agente de Controle de Contratos",
   "version": "0.1.0",
   "description": "Painel para acompanhar contratos, prazos e processos novos do SEI. Processamento 100% local.",
   "minimum_chrome_version": "120",

@@ -21,6 +21,7 @@ async function abrir(endereco, ids = [], extra = {}) {
       ...extra,
     },
     chrome: { runtime: {
+      id: 'teste',
       sendMessage: async (m) => { enviadas.push(m); return { ok: true, pendencias: 2, novos: 0 }; },
       onMessage: { addListener: (f) => { ouvir = f; } },
     } },
@@ -38,7 +39,7 @@ test('login screen: shows the button that opens the panel and reads nothing', as
   assert.equal(JSON.stringify(p.enviadas), '[{"tipo":"SEI_LOGIN"}]');
   p.botoes[0].clicar();
   assert.equal(p.enviadas.at(-1).tipo, 'ABRIR_PAINEL');
-  for (const tipo of ['LER_TELA', 'NAVEGAR']) assert.equal(p.ouvir({ tipo, acao: {} }, {}, () => assert.fail('answered')), false);
+  for (const tipo of ['LER_TELA', 'NAVEGAR']) assert.equal(p.ouvir({ tipo, acao: {} }, { id: 'teste' }, () => assert.fail('answered')), false);
 });
 
 test('pages that are not SEI are left alone', async () => {
@@ -78,7 +79,56 @@ test('shortcuts inside a process: history, process data with a document selected
     querySelector: (s) => (s === '#txtPesquisaRapida' ? {} : s === '#ifrArvore' ? { addEventListener() {} } : null),
     querySelectorAll: (s) => (s.startsWith('iframe') ? quadros : []),
   });
-  const ir = (destino) => new Promise((r) => { p.ouvir({ tipo: 'NAVEGAR', acao: { destino, numero: '0001.000123/2026-11', termos: ['contrato', 'termo aditivo'], ignorar: ['minuta'] } }, {}, r); });
+  const ir = (destino) => new Promise((r) => { p.ouvir({ tipo: 'NAVEGAR', acao: { destino, numero: '0001.000123/2026-11', termos: ['contrato', 'termo aditivo'], ignorar: ['minuta'] } }, { id: 'teste' }, r); });
   for (const d of ['andamentos', 'dados', 'contrato']) assert.equal((await ir(d)).ok, true, d);
   assert.deepEqual(cliques, ['andamento', '0001.000123/2026-11', 'dados', 'Termo Aditivo 01 (72)']);
+  assert.equal(p.ouvir({ tipo: 'LER_TELA' }, { id: 'outra' }, () => assert.fail('wrong sender')), false);
+  p.ouvir({ tipo: 'DESVINCULAR' }, { id: 'teste' }, () => {});
+  assert.equal(p.ouvir({ tipo: 'LER_TELA' }, { id: 'teste' }, () => assert.fail('unbound')), false);
+});
+
+test('clicarSeguro prevents default on javascript: links and leaves normal links alone', async () => {
+  const eventos = [];
+  const criarLink = (href, nome) => {
+    const ouvintes = [];
+    const el = {
+      tagName: 'A',
+      id: `anchor${nome}`,
+      textContent: nome,
+      getAttribute: (k) => (k === 'href' ? href : ''),
+      closest: () => el,
+      addEventListener: (_t, f) => ouvintes.push(f),
+      removeEventListener: (_t, f) => { const i = ouvintes.indexOf(f); if (i >= 0) ouvintes.splice(i, 1); },
+      click: () => {
+        let prevented = false;
+        for (const f of [...ouvintes]) f({ preventDefault() { prevented = true; } });
+        eventos.push({ nome, prevented });
+      },
+    };
+    return el;
+  };
+  const jsDoc = criarLink('javascript:void(0);', 'Contrato JS (91)');
+  const normalDoc = criarLink('controlador.php?acao=doc', 'Contrato Normal (92)');
+  const arvore = { body: {}, querySelector: () => null, querySelectorAll: (s) => (s.startsWith('a[id') ? [jsDoc, normalDoc] : []) };
+  const quadros = [{ id: 'ifrArvore', src: '', contentDocument: arvore }];
+  const p = await abrir('https://sei.exemplo.test/sei/controlador.php?acao=procedimento_trabalhar&id_procedimento=101', ['#txtPesquisaRapida'], {
+    querySelector: (s) => (s === '#txtPesquisaRapida' ? {} : s === '#ifrArvore' ? { addEventListener() {} } : null),
+    querySelectorAll: (s) => (s.startsWith('iframe') ? quadros : []),
+  });
+  const ir = (termos) => new Promise((r) => { p.ouvir({ tipo: 'NAVEGAR', acao: { destino: 'contrato', numero: '0001.000123/2026-11', termos, ignorar: [] } }, { id: 'teste' }, r); });
+  await ir(['contrato js']);
+  await ir(['contrato normal']);
+  assert.deepEqual(eventos, [{ nome: 'Contrato JS (91)', prevented: true }, { nome: 'Contrato Normal (92)', prevented: false }]);
+});
+
+test('lerArvore and LER_TELA accept non-standard internal SEI process IDs', async () => {
+  const no = (id, texto) => ({ id: `anchor${id}`, textContent: texto, title: texto, click() {} });
+  const arvore = { body: {}, querySelector: () => null, querySelectorAll: (s) => (s.startsWith('a[id') ? [no(101, 'INT-0042/26'), no(1, 'DDO (99)')] : []) };
+  const quadros = [{ id: 'ifrArvore', src: '', contentDocument: arvore }];
+  const p = await abrir('https://sei.exemplo.test/sei/controlador.php?acao=procedimento_trabalhar&id_procedimento=101', ['#txtPesquisaRapida'], {
+    querySelector: (s) => (s === '#txtPesquisaRapida' ? {} : s === '#ifrArvore' ? { addEventListener() {} } : null),
+    querySelectorAll: (s) => (s.startsWith('iframe') ? quadros : []),
+  });
+  const resp = await new Promise((r) => { p.ouvir({ tipo: 'LER_TELA' }, { id: 'teste' }, r); });
+  assert.equal(resp.numero, 'INT-0042/26');
 });

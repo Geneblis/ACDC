@@ -20,6 +20,7 @@
   const idProc = noProcesso ? url.searchParams.get('id_procedimento') || '' : '';
   const digitos = (s) => String(s || '').replace(/\D/g, '');
   const RE_PROCESSO = /\d[\d.-]{4,30}\/\d{4}(?:-\d{1,2})?/;
+  const RE_PROCESSO_TEXTO = /\b\d{4,12}\.\d{5,8}\/\d{4}-\d{2}\b/;
   const MAX_TEXTO = 400_000;
   const MAX_PDF = 25 * 1024 * 1024;
   const MAX_PASTAS = 60;
@@ -82,9 +83,9 @@
       })
       .filter((n) => n.nome);
     if (!nos.length) return null;
-    const raiz = nos.find((n) => n.id === idProc) || nos.find((n) => RE_PROCESSO.test(n.nome));
+    const raiz = nos.find((n) => n.id === idProc) || nos.find((n) => RE_PROCESSO.test(n.nome)) || nos[0];
     return {
-      numero: RE_PROCESSO.exec(raiz?.nome || '')?.[0] || '',
+      numero: RE_PROCESSO.exec(raiz?.nome || '')?.[0] || raiz?.nome?.trim().slice(0, 60) || '',
       raiz,
       docs: nos.filter((n) => n !== raiz),
       pastasFechadas: listarPastasFechadas().length,
@@ -129,6 +130,19 @@
     });
   }
 
+  function clicarSeguro(el) {
+    if (!el?.click) return;
+    const link = el.closest?.('a[href]') || (el.tagName === 'A' ? el : null);
+    const href = link?.getAttribute?.('href') || '';
+    const impedir = /^\s*javascript:/i.test(href) ? (ev) => { ev.preventDefault(); } : null;
+    if (impedir) link.addEventListener?.('click', impedir);
+    try {
+      el.click();
+    } finally {
+      if (impedir) link.removeEventListener?.('click', impedir);
+    }
+  }
+
   async function expandirPastasFechadas() {
     let abertas = 0;
     const clicadas = new Set();
@@ -143,7 +157,7 @@
         if (abertas >= MAX_PASTAS) break;
         const chave = el.id || el.getAttribute('onclick') || '';
         clicadas.add(chave);
-        try { el.click(); abertas++; } catch { /* ignore */ }
+        try { clicarSeguro(el); abertas++; } catch { /* ignore */ }
         await esperar(250);
       }
       await esperar(700);
@@ -179,34 +193,38 @@
   async function lerControleProcessos() {
     if (marcando) return;
     marcando = true;
-    const links = new Map();
-    for (const a of document.querySelectorAll('a[href*="acao=procedimento_trabalhar"]')) {
-      const id = new URL(a.href, location.href).searchParams.get('id_procedimento');
-      const numero = a.textContent.trim();
-      if (id && RE_PROCESSO.test(numero)) links.set(id, a);
-    }
-    const r = await enviar('LISTA_PROCESSOS', {
-      itens: [...links].map(([id, a]) => ({
-        id, numero: a.textContent.trim(), dica: a.getAttribute('onmouseover') || '', vermelho: /NaoVisualizado/i.test(a.className),
-      })),
-    });
-    for (const m of r?.marcas || []) {
-      const a = links.get(m.id);
-      const tr = a?.closest('tr');
-      if (!tr) continue;
-      tr.classList.remove('acdc-sem-verde', 'acdc-sem-amarelo', 'acdc-sem-vermelho', 'acdc-sem-roxo');
-      if (m.semaforo) tr.classList.add(`acdc-sem-${m.semaforo}`);
-      const rotulo = [m.novo && 'NOVO', m.dica].filter(Boolean).join(' · ');
-      let selo = tr.querySelector('.acdc-selo');
-      if (!rotulo) { selo?.remove(); continue; }
-      if (!selo) {
-        selo = document.createElement('span');
-        a.after(selo);
+    try {
+      const links = new Map();
+      for (const a of document.querySelectorAll('a[href*="acao=procedimento_trabalhar"]')) {
+        let id = null;
+        try { id = new URL(a.href, location.href).searchParams.get('id_procedimento'); } catch { continue; }
+        const numero = a.textContent.trim();
+        if (id && numero && numero.length <= 60 && /\d/.test(numero)) links.set(id, a);
       }
-      selo.className = `acdc-selo${m.novo ? ' acdc-novo' : ''}`;
-      selo.textContent = rotulo;
+      const r = await enviar('LISTA_PROCESSOS', {
+        itens: [...links].map(([id, a]) => ({
+          id, numero: a.textContent.trim(), dica: a.getAttribute('onmouseover') || '', vermelho: /NaoVisualizado/i.test(a.className),
+        })),
+      });
+      for (const m of r?.marcas || []) {
+        const a = links.get(m.id);
+        const tr = a?.closest('tr');
+        if (!tr) continue;
+        tr.classList.remove('acdc-sem-verde', 'acdc-sem-amarelo', 'acdc-sem-vermelho', 'acdc-sem-roxo');
+        if (m.semaforo) tr.classList.add(`acdc-sem-${m.semaforo}`);
+        const rotulo = [m.novo && 'NOVO', m.dica].filter(Boolean).join(' · ');
+        let selo = tr.querySelector('.acdc-selo');
+        if (!rotulo) { selo?.remove(); continue; }
+        if (!selo) {
+          selo = document.createElement('span');
+          a.after(selo);
+        }
+        selo.className = `acdc-selo${m.novo ? ' acdc-novo' : ''}`;
+        selo.textContent = rotulo;
+      }
+    } finally {
+      marcando = false;
     }
-    marcando = false;
   }
 
   // Passive notification only: never reads document contents or saves anything.
@@ -223,12 +241,16 @@
 
   // ---- Reading the current screen -----------------------------------------------------------------
 
+  const RE_CAMPO_SENSIVEL = /senha|password|token|cpf|chave|cvv|cart[aã]o/i;
+
   function lerFormularios(doc) {
     const linhas = [];
     for (const el of doc.querySelectorAll('input[type="text"], textarea, select')) {
       if (/pesquisa|infra/i.test(el.id)) continue;
+      if (RE_CAMPO_SENSIVEL.test(`${el.id || ''} ${el.name || ''} ${el.getAttribute('autocomplete') || ''}`)) continue;
       const rotulo = (doc.querySelector(`label[for="${CSS.escape(el.id)}"]`) || doc.getElementById(`lbl${el.id.slice(3)}`))
         ?.textContent.trim().replace(/:$/, '');
+      if (rotulo && RE_CAMPO_SENSIVEL.test(rotulo)) continue;
       const valor = el.tagName === 'SELECT'
         ? [...(el.multiple || el.size > 1 ? el.options : el.selectedOptions)].map((o) => o.textContent.trim()).filter(Boolean).join('; ')
         : el.value.trim();
@@ -242,27 +264,67 @@
       const embed = doc?.querySelector('embed[type="application/pdf"], object[type="application/pdf"], iframe[src*="documento_download_anexo"], iframe[src*=".pdf"]');
       const candidato = embed?.src || embed?.data
         || ((doc?.contentType === 'application/pdf' || /acao=documento_download_anexo|acao=documento_visualizar_anexo|\.pdf(?:$|\?)/i.test(elemento.src)) && elemento.src);
-      if (candidato && candidato !== 'about:blank') return new URL(candidato, location.href);
+      if (candidato && candidato !== 'about:blank') {
+        try { return new URL(candidato, location.href); } catch { continue; }
+      }
     }
     return null;
   }
 
+  async function lerBytesComLimite(resp) {
+    if (!resp.body?.getReader) {
+      const blob = await resp.blob();
+      if (blob.size > MAX_PDF) return null;
+      return new Uint8Array(await blob.arrayBuffer());
+    }
+    const reader = resp.body.getReader();
+    const partes = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_PDF) {
+          await reader.cancel();
+          return null;
+        }
+        partes.push(value);
+      }
+    } finally {
+      reader.releaseLock?.();
+    }
+    const bytes = new Uint8Array(total);
+    let pos = 0;
+    for (const p of partes) { bytes.set(p, pos); pos += p.byteLength; }
+    return bytes;
+  }
+
   async function lerPdf() {
     const endereco = enderecoDoPdf();
-    if (!endereco || endereco.origin !== location.origin) return {};
+    if (!endereco || endereco.protocol !== 'https:' || endereco.origin !== location.origin) return {};
     const resp = await fetch(endereco, { credentials: 'same-origin', redirect: 'follow' });
-    if (resp.url && new URL(resp.url).origin !== location.origin) {
-      return { erroPdf: 'PDF redirecionado para outro domínio; leitura bloqueada por segurança.' };
+    if (resp.url) {
+      const finalUrl = new URL(resp.url);
+      if (finalUrl.protocol !== 'https:' || finalUrl.origin !== location.origin) {
+        await resp.body?.cancel?.();
+        return { erroPdf: 'PDF redirecionado para outro domínio; leitura bloqueada por segurança.' };
+      }
     }
     if (!resp.ok) return { erroPdf: `O SEI respondeu HTTP ${resp.status} ao ler o PDF.` };
-    const blob = await resp.blob();
-    if (blob.size > MAX_PDF) return { erroPdf: 'PDF acima de 25 MB (limite de segurança local).' };
-    if (await blob.slice(0, 5).text() !== '%PDF-') return {};
+    const cl = Number(resp.headers?.get?.('content-length'));
+    if (Number.isFinite(cl) && cl > MAX_PDF) {
+      await resp.body?.cancel?.();
+      return { erroPdf: 'PDF acima de 25 MB (limite de segurança local).' };
+    }
+    const bytes = await lerBytesComLimite(resp);
+    if (!bytes) return { erroPdf: 'PDF acima de 25 MB (limite de segurança local).' };
+    if (bytes.length < 5 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46 || bytes[4] !== 0x2d) return {};
     const dataUrl = await new Promise((ok, falha) => {
       const l = new FileReader();
       l.onload = () => ok(l.result);
       l.onerror = () => falha(l.error);
-      l.readAsDataURL(blob);
+      l.readAsDataURL(new Blob([bytes], { type: 'application/pdf' }));
     });
     return { pdf: dataUrl.slice(dataUrl.indexOf(',') + 1) };
   }
@@ -272,9 +334,10 @@
     const docs = documentos().filter((d) => d !== tree && d.body);
     const uteis = noProcesso && docs.length > 1 ? docs.slice(1) : docs;
     const texto = uteis.flatMap((d) => [...lerFormularios(d), d.body.innerText]).join('\n').slice(0, MAX_TEXTO);
+    const numero = lerArvore()?.numero || RE_PROCESSO.exec(document.title || '')?.[0] || RE_PROCESSO_TEXTO.exec(texto)?.[0] || '';
     let pdf = {};
     try { pdf = await lerPdf(); } catch { pdf = { erroPdf: 'Não foi possível ler o PDF aberto.' }; }
-    return { ok: true, idProc, texto, numero: lerArvore()?.numero || '', doc: docAtivoNaArvore(), ...pdf };
+    return { ok: true, idProc, texto, numero, doc: docAtivoNaArvore(), ...pdf };
   }
 
   // ---- Strict single-process step handlers -------------------------------------------------------
@@ -316,23 +379,23 @@
     if (!a) return { ok: false, erro: 'Árvore do processo indisponível.' };
 
     if (passo.tipo === 'dados') {
-      if (!acharLink('dados')) a.raiz?.elemento?.click?.();
+      if (!acharLink('dados')) clicarSeguro(a.raiz?.elemento);
       const link = await aguardar(() => acharLink('dados'), 8);
       if (!link) return { ok: true, pulado: true, motivo: 'Botão de dados não disponível.' };
       const pLoad = esperarLoadIframe();
-      link.click();
+      clicarSeguro(link);
       await pLoad;
     } else if (passo.tipo === 'andamentos') {
       const link = await aguardar(() => acharLink('andamentos'), 8);
       if (!link) return { ok: true, pulado: true, motivo: 'Botão de andamentos não disponível.' };
       const pLoad = esperarLoadIframe();
-      link.click();
+      clicarSeguro(link);
       await pLoad;
     } else if (passo.tipo === 'doc') {
       const alvo = a.docs.find((d) => d.id === String(passo.id));
       if (!alvo?.elemento) return { ok: true, pulado: true, motivo: 'Documento não encontrado na árvore.' };
       const pLoad = esperarLoadIframe();
-      alvo.elemento.click();
+      clicarSeguro(alvo.elemento);
       await pLoad;
     } else {
       return { ok: false, erro: 'Passo inválido.' };
@@ -366,10 +429,10 @@
   }
 
   async function executarNoProcesso(a) {
-    if (a.destino === 'dados' && !acharLink('dados')) (await aguardar(() => lerArvore()?.raiz))?.elemento.click();
+    if (a.destino === 'dados' && !acharLink('dados')) clicarSeguro((await aguardar(() => lerArvore()?.raiz))?.elemento);
     const alvo = await aguardar(() => (a.destino === 'contrato' ? ultimoContrato(a) : acharLink(a.destino)));
     if (alvo) {
-      alvo.click();
+      clicarSeguro(alvo);
       return { ok: true, concluido: true };
     }
     return {
@@ -390,11 +453,21 @@
     if (a.destino === 'pesquisar' || a.destino === 'processo' || a.destino === 'documento') {
       return { ...pesquisar(a.numero), concluido: true };
     }
-    if (noProcesso && digitos(lerArvore()?.numero) === digitos(a.numero)) return executarNoProcesso(a);
+    const atual = lerArvore()?.numero || '';
+    const mesmo = atual && a.numero && (atual.trim().toLowerCase() === String(a.numero).trim().toLowerCase()
+      || (digitos(atual) && digitos(atual) === digitos(a.numero)));
+    if (noProcesso && mesmo) return executarNoProcesso(a);
     return pesquisar(a.numero);
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, responder) => {
+    if (!chrome.runtime.id || _sender?.id !== chrome.runtime.id) return false;
+    if (msg?.tipo === 'DESVINCULAR') {
+      confiavel = false;
+      for (const el of document.querySelectorAll('.acdc-alerta-global, .acdc-extrair, .acdc-extrair-tela')) el.remove?.();
+      botaoAlerta = null;
+      return false;
+    }
     if (!confiavel) return false;
     if (msg.tipo === 'CONTAGEM') {
       mostrarContagem(msg);
@@ -409,10 +482,10 @@
         : msg.tipo === 'LER_PASSO_PROCESSO'
           ? lerPassoProcesso(msg)
           : msg.tipo === 'NAVEGAR'
-            ? navegar(msg.acao)
+            ? (msg.acao && typeof msg.acao === 'object' ? navegar(msg.acao) : Promise.resolve({ ok: false, erro: 'Ação de navegação inválida.' }))
             : null;
     if (!tarefa) return false;
-    tarefa.then(responder, (e) => responder({ ok: false, erro: e.message }));
+    tarefa.then(responder, () => responder({ ok: false, erro: 'Não foi possível concluir a leitura nesta tela.' }));
     return true;
   });
 

@@ -44,18 +44,21 @@ export function formatBR(iso) {
 
 export function addDays(iso, n) {
   const d = parseISO(iso);
+  if (!d || !Number.isFinite(n)) return '';
   d.setUTCDate(d.getUTCDate() + n);
-  return toISO(d);
+  return Number.isNaN(d.getTime()) ? '' : toISO(d);
 }
 
 export function addMonths(iso, n) {
   const d = parseISO(iso);
+  if (!d || !Number.isFinite(n)) return '';
   const day = d.getUTCDate();
   d.setUTCDate(1);
   d.setUTCMonth(d.getUTCMonth() + n);
+  if (Number.isNaN(d.getTime())) return '';
   const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
   d.setUTCDate(Math.min(day, last));
-  return toISO(d);
+  return Number.isNaN(d.getTime()) ? '' : toISO(d);
 }
 
 export function diffDays(fromIso, toIso) {
@@ -72,5 +75,6 @@ export function monthsBetween(a, b) {
 
 // End date of a term that starts at `inicio` and lasts `meses` months.
 export function calcTermino(inicio, meses) {
-  return addDays(addMonths(inicio, meses), -1);
+  const fim = addMonths(inicio, meses);
+  return fim ? addDays(fim, -1) : '';
 }

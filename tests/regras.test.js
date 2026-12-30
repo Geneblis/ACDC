@@ -5,7 +5,7 @@ import {
 } from '../src/lib/rulesEngine.js';
 import {
   novoContrato, aplicarAditivo, salvarContrato, validarContrato, mesclarExtracaoNoContrato,
-  aplicarRevisaoConfirmada, registrarArvore, tratarDocumento, lerNaturezas,
+  aplicarRevisaoConfirmada, registrarArvore, tratarDocumento,
 } from '../src/lib/contratos.js';
 
 test('aplicarRevisaoConfirmada groups multiple renewals into ONE contract and respects manual choices', () => {
@@ -31,6 +31,7 @@ test('aplicarRevisaoConfirmada groups multiple renewals into ONE contract and re
   assert.equal(final.tipo_vigencia, '2º Aditivo');
   assert.equal(final.ciclos.length, 2);
   assert.equal(final.documentos_sei.length, 3);
+  assert.equal('trecho' in final.origens_sei.fornecedor, false);
 });
 import { addDays } from '../src/lib/dates.js';
 
@@ -84,11 +85,11 @@ test('severity order for contract alerts and new documents', () => {
 });
 
 test('audit log, value/CNPJ history and manual edit tracking', () => {
-  const c = contrato({ valor: 100, gestor: 'Ana', cnpj: '11.222.333/0001-81', naturezas_despesa: lerNaturezas('3.3.90.39 - Serviços') });
+  const c = contrato({ valor: 100, gestor: 'Ana', cnpj: '11.222.333/0001-81' });
   const db = { contratos: [c] };
-  salvarContrato(db, { id: c.id, valor: 120, gestor: 'Beto', cnpj: '11.444.777/0001-61', naturezas_despesa: lerNaturezas('3.3.90.39 - Serviços\n4.4.90.52') }, { manual: true, usuario: 'u', doc: '99' });
+  salvarContrato(db, { id: c.id, valor: 120, gestor: 'Beto', cnpj: '11.444.777/0001-61' }, { manual: true, usuario: 'u', doc: '99' });
   const n = db.contratos[0];
-  assert.deepEqual(n.log_auditoria.map((l) => l.campo), ['gestor', 'valor', 'naturezas_despesa']);
+  assert.deepEqual(n.log_auditoria.map((l) => l.campo), ['gestor', 'valor']);
   assert.equal(n.log_auditoria[0].doc_sei, '99');
   assert.ok(n.campos_editados.includes('gestor'));
   assert.deepEqual([n.historico_valor[0].de, n.historico_valor[0].para, n.historico_cnpj.length], [100, 120, 1]);
@@ -109,6 +110,7 @@ test('auto-merge tracks N° SEI per field and preserves manual edits', () => {
   assert.equal(r.contrato.fiscal, 'Carlos Fiscal');
   assert.equal(r.contrato.doc_designacao, '7012345');
   assert.equal(r.contrato.origens_sei.numero_contrato.numero_sei, '7012345');
+  assert.equal('trecho' in r.contrato.origens_sei.numero_contrato, false);
   assert.equal(r.contrato.documentos_sei.length, 1);
 });
 

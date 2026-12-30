@@ -9,7 +9,7 @@ import { contemTermo } from './setores.js';
 
 export const novoId = () => globalThis.crypto.randomUUID();
 
-const LISTAS = ['naturezas_despesa', 'objeto_aditado', 'ciclos', 'historico_valor', 'historico_cnpj', 'log_auditoria', 'docs_novos', 'docs_tratados', 'documentos_sei', 'campos_editados'];
+const LISTAS = ['objeto_aditado', 'ciclos', 'historico_valor', 'historico_cnpj', 'log_auditoria', 'docs_novos', 'docs_tratados', 'documentos_sei', 'campos_editados'];
 
 // New inventory record with every field present.
 export function novoContrato(dados = {}) {
@@ -40,15 +40,6 @@ export function normalizar(c) {
   }
   return n;
 }
-
-// One "code - description" per line <-> list.
-export function lerNaturezas(texto) {
-  return String(texto || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
-    const m = /^([\d.]+)\s*(?:[-–:]\s*)?(.*)$/.exec(l);
-    return m ? { codigo: m[1], descricao: m[2] } : { codigo: '', descricao: l };
-  });
-}
-export const textoNaturezas = (ns = [], sep = '\n') => ns.map((n) => [n.codigo, n.descricao].filter(Boolean).join(' - ')).join(sep);
 
 export const textoAditados = (as = [], sep = '\n') => as
   .map((a) => `${a.ta ? `TA ${a.ta}` : 'Registro'}${a.data ? ` (${formatBR(a.data)})` : ''}${a.resumo ? `: ${a.resumo}` : ''}`).join(sep);
@@ -96,7 +87,7 @@ export function validarContrato(c, contratos = []) {
 }
 
 const comparavel = (v) => (v !== null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? ''));
-const paraLog = (k, v) => (k === 'naturezas_despesa' ? textoNaturezas(v || [], ' | ') : v ?? '');
+const paraLog = (_k, v) => v ?? '';
 
 // Audit entries for changes in audited fields.
 export function diffAuditoria(antigo, novo, { usuario = 'desconhecido', doc = '' } = {}) {
@@ -152,8 +143,8 @@ export function mesclarExtracaoNoContrato(base, campos = {}, docInfo = {}) {
   const camposAplicados = [];
   let alterou = false;
 
-  const registrarOrigem = (k, trecho = '') => {
-    c.origens_sei[k] = { numero_sei: numeroSeiDoc, nome: nomeDoc, trecho: String(trecho || '').slice(0, 240) };
+  const registrarOrigem = (k) => {
+    c.origens_sei[k] = { numero_sei: numeroSeiDoc, nome: nomeDoc };
     if (!camposAplicados.includes(k)) camposAplicados.push(k);
   };
 
@@ -168,17 +159,6 @@ export function mesclarExtracaoNoContrato(base, campos = {}, docInfo = {}) {
       alterou = true;
     } else if (!c.origens_sei[k] && comparavel(c[k]) === comparavel(r.valor) && numeroSeiDoc) {
       registrarOrigem(k, r.trecho);
-      alterou = true;
-    }
-  }
-
-  if (campos.naturezas_despesa?.valor?.length && !editados.has('naturezas_despesa')) {
-    const atuais = Array.isArray(c.naturezas_despesa) ? c.naturezas_despesa : [];
-    const codigos = new Set(atuais.map((n) => n.codigo));
-    const novos = campos.naturezas_despesa.valor.filter((n) => n.codigo && !codigos.has(n.codigo));
-    if (novos.length) {
-      c.naturezas_despesa = [...atuais, ...novos];
-      registrarOrigem('naturezas_despesa', campos.naturezas_despesa.trecho);
       alterou = true;
     }
   }
@@ -298,16 +278,9 @@ export function aplicarRevisaoConfirmada(base, selecao = {}, ctx = {}) {
   };
 
   for (const item of selecao.campos || []) {
-    const { key, valor, numero_sei = '', nome_doc = '', pagina = null, trecho = '' } = item;
+    const { key, valor, numero_sei = '', nome_doc = '', pagina = null } = item;
     if (!key || valor === undefined || valor === null || valor === '') continue;
-    if (key === 'naturezas_despesa') {
-      const lista = Array.isArray(valor) ? valor : lerNaturezas(valor);
-      const atuais = Array.isArray(c.naturezas_despesa) ? c.naturezas_despesa : [];
-      const cods = new Set(atuais.map((n) => n.codigo));
-      const novos = lista.filter((n) => n.codigo && !cods.has(n.codigo));
-      if (novos.length) c.naturezas_despesa = [...atuais, ...novos];
-      else if (lista.length && !atuais.length) c.naturezas_despesa = lista;
-    } else if (key === 'contatos') {
+    if (key === 'contatos') {
       const ct = c.contatos && typeof c.contatos === 'object' ? c.contatos : {};
       const atuais = String(ct.outros || '').split(/;\s*/).filter(Boolean);
       const novas = String(valor).split(/;\s*/).filter((x) => x && !atuais.includes(x));
@@ -322,7 +295,6 @@ export function aplicarRevisaoConfirmada(base, selecao = {}, ctx = {}) {
     const orig = {
       numero_sei: String(numero_sei || ''),
       nome: `${nome_doc || ''}${pagina ? ` (pág. ${pagina})` : ''}`.trim(),
-      trecho: String(trecho || '').slice(0, 240),
     };
     c.origens_sei[key] = orig;
     editados.add(key);
@@ -356,14 +328,14 @@ export function aplicarRevisaoConfirmada(base, selecao = {}, ctx = {}) {
       else if (/inicial/i.test(p.tipo || '')) c.tipo_vigencia = tiposVigencia()[0];
       if (p.valor !== '' && p.valor != null && Number.isFinite(Number(p.valor))) {
         c.valor = Number(p.valor);
-        c.origens_sei.valor = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim(), trecho: String(p.trecho || '').slice(0, 240) };
+        c.origens_sei.valor = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
       }
       if (termino) {
-        c.origens_sei.termino_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim(), trecho: String(p.trecho || '').slice(0, 240) };
+        c.origens_sei.termino_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
         editados.add('termino_vigencia');
       }
       if (inicio) {
-        c.origens_sei.inicio_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim(), trecho: String(p.trecho || '').slice(0, 240) };
+        c.origens_sei.inicio_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
         editados.add('inicio_vigencia');
       }
       if (meses) editados.add('vigencia_meses');

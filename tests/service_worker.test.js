@@ -4,7 +4,7 @@ import { instalarChrome } from './chrome-falso.js';
 
 const { enviar, abas, badge } = instalarChrome();
 await import('../src/background/service_worker.js');
-const { atualizar, carregar, apagarTudo, lerItem } = await import('../src/lib/storage.js');
+const { atualizar, carregar, apagarTudo, excluirContrato, lerItem } = await import('../src/lib/storage.js');
 const { novoContrato } = await import('../src/lib/contratos.js');
 
 const pagina = (host = 'sei.exemplo.test', tab = 7) => ({ id: 'teste', url: `https://${host}/sei/controlador.php`, tab: { id: tab } });
@@ -19,6 +19,14 @@ test('data from early builds moves to IndexedDB and leaves the old storage', asy
   assert.deepEqual(await chrome.storage.local.get(null), {});
   await atualizar((d) => { d.contratos = []; });
   assert.equal((await carregar()).contratos.length, 0);
+});
+
+test('SEI_LOGIN does not bind host or set hostNovo', async () => {
+  const login = { id: 'teste', url: 'https://sei.login.test/sip/login.php?sigla_sistema=SEI', tab: { id: 5 } };
+  const r = await enviar({ tipo: 'SEI_LOGIN' }, login);
+  assert.deepEqual(r, { ok: true, pendencias: 0, novos: 0 });
+  assert.equal(await lerItem('sei'), undefined);
+  assert.equal((await chrome.storage.session.get('hostNovo')).hostNovo, undefined);
 });
 
 test('the first SEI address is trusted, another one is refused until the user accepts', async () => {
@@ -58,7 +66,10 @@ test('open process notification stores light metadata without auto-saving contra
   assert.equal((await carregar()).contratos.length, antes);
 });
 
-test('navigation: search first, then act when the process opens; throttled', async () => {
+test('navigation: validates destination and numero, searches first, then acts; throttled', async () => {
+  assert.equal((await enviar({ tipo: 'NAVEGAR', destino: 'invalido', numero: SEI }, painel)).ok, false);
+  assert.equal((await enviar({ tipo: 'NAVEGAR', destino: 'dados', numero: '   ' }, painel)).ok, false);
+  assert.equal((await enviar({ tipo: 'NAVEGAR', destino: 'dados', numero: '123\r\n456' }, painel)).ok, false);
   abas.responder = async () => ({ ok: true });
   assert.equal((await enviar({ tipo: 'NAVEGAR', destino: 'andamentos', numero: SEI }, painel)).ok, true);
   assert.match((await enviar({ tipo: 'NAVEGAR', destino: 'andamentos', numero: SEI }, painel)).erro, /Aguarde/);
@@ -77,6 +88,13 @@ test('navigation without a SEI tab opens SEI and survives the login', async () =
   assert.equal((await enviar({ tipo: 'SEI_PAGINA', temPesquisa: false }, pagina(undefined, 9))).acao, null);
   assert.deepEqual((await enviar({ tipo: 'SEI_PAGINA', temPesquisa: true }, pagina(undefined, 9))).acao, { destino: 'pesquisar', numero: SEI });
   assert.equal((await enviar({ tipo: 'SEI_PAGINA', idProc: '101', temPesquisa: true }, pagina(undefined, 9))).acao.destino, 'dados');
+});
+
+test('excluirContrato removes an audited contract selectively', async () => {
+  const c = novoContrato({ sei: '0001.000888/2026-01', numero_contrato: '88/2026', log_auditoria: [{ em: '2026-01-01', usuario: 'u', campo: 'valor', anterior: '1', novo: '2', doc_sei: '' }] });
+  await atualizar((d) => { d.contratos.push(c); });
+  await excluirContrato(c.id);
+  assert.equal((await carregar()).contratos.some((x) => x.id === c.id), false);
 });
 
 test('erase everything leaves nothing behind', async () => {

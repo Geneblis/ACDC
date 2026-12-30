@@ -5,8 +5,20 @@ import { CFG } from './config.js';
 import { contemTermo, reconhecerSetor } from './setores.js';
 
 const DIA = 86_400_000;
+const PRAZO_VISTOS = 180 * DIA;
+const MAX_VISTOS = 5000;
 
 export const vistosVazio = (agora = Date.now()) => ({ inicio: agora, ids: {} });
+
+export function podarVistos(vistos, agora = Date.now()) {
+  const entradas = Object.entries(vistos?.ids || {})
+    .filter(([, v]) => v && typeof v.em === 'number' && agora - v.em <= PRAZO_VISTOS);
+  if (entradas.length > MAX_VISTOS) {
+    entradas.sort((a, b) => b[1].em - a[1].em);
+    entradas.length = MAX_VISTOS;
+  }
+  return { ...vistos, ids: Object.fromEntries(entradas) };
+}
 
 // Red in SEI = nobody in the unit opened it. Otherwise it is new when this browser never opened it.
 export function ehNovo(p, vistos) {
@@ -22,9 +34,11 @@ export function registrarLista(processos, vistos, agora = Date.now()) {
     if (p.vermelho) continue;
     if (!v && agora - vistos.inicio < DIA) ids[p.id] = { em: agora, base: true };
     // Opened by the unit after being dismissed: the next time it turns red it is new again.
-    else if (v?.analisado) ids[p.id] = { em: v.em };
+    else if (v?.analisado) ids[p.id] = { em: agora };
+    // Active seen process still listed: refresh timestamp so 180d pruning does not re-flag it as new.
+    else if (v) ids[p.id] = { ...v, em: agora };
   }
-  return { ...vistos, ids };
+  return podarVistos({ ...vistos, ids }, agora);
 }
 
 export function descrever(p) {
@@ -36,5 +50,5 @@ export function descrever(p) {
 export function juntarListas(anterior = [], atual = [], agora = Date.now()) {
   const m = new Map(anterior.filter((p) => agora - p.em < DIA / 2).map((p) => [p.id, p]));
   for (const p of atual) m.set(p.id, { ...p, em: agora });
-  return [...m.values()].slice(-2000);
+  return [...m.values()].slice(-500);
 }

@@ -1,4 +1,4 @@
-# AC/DC — Assistente de Controles De Contratos
+# AC/DC — Agente de Controle de Contratos
 
 > **Cooper!** Gerir o SEI sem sofrer.
 
@@ -8,13 +8,11 @@ Serve a qualquer instituição que use o SEI. Não precisa de servidor, de API n
 
 ## O que ela faz
 
-- **Alertas:** lista contratos vencidos ou a vencer e documentos vencidos ou pendentes, do mais grave para o menos grave.
-- **Processos novos:** avisa quando há processo de contrato que ninguém da unidade abriu, ou que você ainda não abriu.
+- **Alertas:** lista contratos vencidos ou a vencer, novos documentos e processos ainda não abertos no SEI.
 - **Atalhos para o SEI:** botões levam ao processo, aos andamentos, aos dados do processo e ao último contrato ou aditivo.
-- **Leitura da tela:** encontra nº do contrato, CNPJ, valor, vigência e outros campos na tela ou no PDF aberto. Você confere antes de usar.
-- **Inventário:** cadastro de contratos com busca, filtros, histórico de valor e CNPJ e trilha de auditoria.
-- **Fila A e Fila B:** acompanham novas contratações e renovações, etapa por etapa, com checklist de documentos.
-- **Planilhas e backup:** exporta para Excel e CSV, e salva ou importa um backup.
+- **Leitura da tela:** encontra nº do contrato, CNPJ, valor, vigência e outros campos na tela ou no PDF aberto, com revisão linha por linha antes de salvar.
+- **Inventário:** cadastro de contratos (23 campos) com busca, filtros, histórico de valor e CNPJ e trilha de auditoria.
+- **Planilhas e backup:** exporta para Excel e CSV, e salva ou importa um backup local e setores em JSON.
 
 ## Como instalar
 

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extrairCamposContrato, extrairRecebimento, extrairValidade, extrairNumeroSeiDoc,
-  extrairVigenciasEAditivos, extrairCandidatosDocumento, classificarDocumento, parseTooltip,
+  extrairVigenciasEAditivos, extrairCandidatosDocumento, classificarDocumento,
+  mascararDadosSensiveis, parseTooltip,
 } from '../src/lib/extractors.js';
 
 test('extracts multiple renewals/amendments and classifies documents', () => {
@@ -21,13 +22,25 @@ test('extracts multiple renewals/amendments and classifies documents', () => {
   assert.ok(cand.prorrogacoes.length >= 2);
 });
 
-test('extracts SEI document number, gestor, fiscal and publication date', () => {
+test('extracts SEI document number, gestor, fiscal and publication date without leaking CPF or next line', () => {
   assert.equal(extrairNumeroSeiDoc('Contrato Administrativo 020/2026 (7012345)'), '7012345');
   assert.equal(extrairNumeroSeiDoc('Termo Aditivo 7098765'), '7098765');
-  const c = extrairCamposContrato('Gestor: João Silva\nFiscal Técnico: Maria Souza\nPublicado no DOE-PE em 15/03/2026.');
+  const c = extrairCamposContrato('Gestor: João Silva, CPF 529.982.247-25\nFiscal Técnico: Maria Souza\nPublicado no DOE em 15/03/2026.');
   assert.equal(c.gestor.valor, 'João Silva');
   assert.equal(c.fiscal.valor, 'Maria Souza');
   assert.equal(c.data_publicacao.valor, '2026-03-15');
+  assert.doesNotMatch(c.gestor.trecho, /529\.982\.247-25/);
+  assert.equal(extrairCamposContrato('Publicado no DOU em 10/04/2026.').data_publicacao.valor, '2026-04-10');
+  assert.equal(extrairCamposContrato('Publicado no DOE-SP em 11/04/2026.').data_publicacao.valor, '2026-04-11');
+  assert.equal(extrairCamposContrato('Publicado no Diário Oficial em 12/04/2026.').data_publicacao.valor, '2026-04-12');
+  assert.equal(extrairCamposContrato('Contratada: Pessoa Exemplo CPF 529.982.247-25').fornecedor.valor, 'Pessoa Exemplo');
+});
+
+test('mascararDadosSensiveis masks valid CPFs only and preserves SEI/CNPJ numbers', () => {
+  assert.equal(mascararDadosSensiveis('CPF 529.982.247-25'), 'CPF [CPF OMITIDO]');
+  assert.equal(mascararDadosSensiveis('CPF: 52998224725'), 'CPF: [CPF OMITIDO]');
+  assert.equal(mascararDadosSensiveis('SEI 52998224725'), 'SEI 52998224725');
+  assert.equal(mascararDadosSensiveis('CNPJ 11.222.333/0001-81'), 'CNPJ 11.222.333/0001-81');
 });
 
 test('extracts contract fields and includes source excerpts for manual review', () => {
@@ -58,17 +71,16 @@ test('returns only fields found in the document text', () => {
 test('contract header, period, expense codes and contacts', () => {
   const c = extrairCamposContrato(`PROCESSO ADMINISTRATIVO Nº 45/2026. PREGÃO ELETRÔNICO Nº 12/2026.
     CONTRATANTE: Órgão Exemplo, CNPJ 11.444.777/0001-61. CONTRATADA: Empresa Modelo Ltda, CNPJ 11.222.333/0001-81.
-    Vigência de 01/02/2026 a 31/01/2027. Natureza da despesa: 3.3.90.39 - Serviços de terceiros; 4.4.90.52.
-    Contato: preposto@modelo.com.br (81) 99999-1234. Local, 5 de janeiro de 2026.
+    Vigência de 01/02/2026 a 31/01/2027.
+    Contato: preposto@modelo.com.br (00) 99999-1234. Local, 5 de janeiro de 2026.
     Documento assinado eletronicamente por Fulano de Tal, Diretor, em 06/01/2026, às 10:00`);
   assert.equal(c.numero_processo.valor, '45/2026');
   assert.equal(c.modalidade.valor, 'PREGÃO ELETRÔNICO 12/2026');
   assert.equal(c.fornecedor.valor, 'Empresa Modelo Ltda');
   assert.equal(c.cnpj.valor, '11.222.333/0001-81');
   assert.deepEqual([c.inicio_vigencia.valor, c.termino_vigencia.valor], ['2026-02-01', '2027-01-31']);
-  assert.deepEqual(c.naturezas_despesa.valor.map((n) => n.codigo), ['3.3.90.39', '4.4.90.52']);
   assert.equal(c.data_celebracao.valor, '2026-01-06');
-  assert.match(c.contatos.valor, /preposto@modelo\.com\.br; \(81\) 99999-1234/);
+  assert.match(c.contatos.valor, /preposto@modelo\.com\.br; \(00\) 99999-1234/);
 });
 
 test('process data screen (label: value)', () => {

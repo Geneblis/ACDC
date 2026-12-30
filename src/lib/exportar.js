@@ -2,7 +2,7 @@
 
 import { CFG } from './config.js';
 import { CAMPOS_INVENTARIO, rotulo } from './constants.js';
-import { textoAditados, textoContatos, textoNaturezas } from './contratos.js';
+import { textoAditados, textoContatos } from './contratos.js';
 import { formatBR } from './dates.js';
 import { calcAlerta } from './rulesEngine.js';
 import { buscarSetor } from './setores.js';
@@ -10,8 +10,8 @@ import { buscarSetor } from './setores.js';
 export function csvEscape(v) {
   if (typeof v === 'number') return String(v).replace('.', ',');
   let s = v == null ? '' : String(v);
-  // A leading = + - @ would run as a formula when the file is opened in Excel.
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  // A leading = + - @ (even after spaces) would run as a formula when the file is opened in Excel.
+  if (/^\s*[=+\-@\t\r]/.test(s)) s = `'${s}`;
   return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -25,7 +25,6 @@ const fmt = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? formatBR(v) : v);
 export function linhasInventario(contratos) {
   const especiais = {
     alerta: (c) => calcAlerta(c).codigo || '',
-    naturezas_despesa: (c) => textoNaturezas(c.naturezas_despesa, ' | '),
     objeto_aditado: (c) => textoAditados(c.objeto_aditado, ' | '),
     contatos: (c) => textoContatos(c.contatos, ' | '),
   };

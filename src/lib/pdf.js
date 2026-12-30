@@ -6,7 +6,13 @@ export async function textoDoPdfPaginas(base64) {
   const pdfjs = await import('../../vendor/pdfjs/pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = chrome.runtime.getURL('vendor/pdfjs/pdf.worker.min.mjs');
   const data = Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
-  const tarefa = pdfjs.getDocument({ data, isEvalSupported: false, useWasm: false, enableXfa: false });
+  const tarefa = pdfjs.getDocument({
+    data,
+    isEvalSupported: false,
+    useWasm: false,
+    enableXfa: false,
+    verbosity: pdfjs.VerbosityLevel?.ERRORS ?? 0,
+  });
   try {
     const doc = await tarefa.promise;
     const totalPaginas = doc.numPages;

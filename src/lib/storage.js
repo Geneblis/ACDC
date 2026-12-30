@@ -2,7 +2,7 @@
 // No data leaves the browser (LGPD). chrome.storage.session holds only what may vanish when the browser closes.
 
 import { aplicarAjustes, sanearAjustes } from './config.js';
-import { dbVazio, garantirLogImutavel, sanearBanco } from './banco.js';
+import { dbVazio, garantirLogImutavel, sanearBanco, sanearOrigensSei } from './banco.js';
 
 const REGISTROS = ['contratos'];
 const ITENS = 'itens'; // single values: ajustes, sei, vistos
@@ -68,12 +68,27 @@ function migrarLegado() {
 
 const porTexto = (k) => (a, b) => String(a[k] || '9999').localeCompare(String(b[k] || '9999'));
 
+function temTrechoLegado(contratos) {
+  return contratos.some((c) => c?.origens_sei && Object.values(c.origens_sei).some((v) => v && typeof v === 'object' && 'trecho' in v));
+}
+
+let limpezaTrechosFeita = false;
 // Loading also puts the user's settings in effect, so rules never run with stale limits or sectors.
 export async function carregar() {
   await migrarLegado();
-  const [contratos, ajustes] = await transacao([...REGISTROS, ITENS], 'readonly', (t) => [
+  const [contratosBrutos, ajustes] = await transacao([...REGISTROS, ITENS], 'readonly', (t) => [
     ...REGISTROS.map((l) => t.objectStore(l).getAll()), t.objectStore(ITENS).get('ajustes'),
   ]);
+  const contratos = contratosBrutos.map((c) => ({ ...c, origens_sei: sanearOrigensSei(c.origens_sei) }));
+  if (!limpezaTrechosFeita && temTrechoLegado(contratosBrutos)) {
+    limpezaTrechosFeita = true;
+    await navigator.locks.request('acdc-db', async () => {
+      await transacao(REGISTROS, 'readwrite', (t) => {
+        const loja = t.objectStore('contratos');
+        for (const c of contratos) loja.put(c);
+      });
+    });
+  }
   const config = sanearAjustes(ajustes?.valor);
   aplicarAjustes(config);
   return {
@@ -107,6 +122,17 @@ export async function gravarItem(chave, valor) {
   await transacao([ITENS], 'readwrite', (t) => {
     if (valor === undefined) t.objectStore(ITENS).delete(chave);
     else t.objectStore(ITENS).put({ chave, valor });
+  });
+  avisarMudanca();
+}
+
+// LGPD (Art. 18) — selective erasure of a single contract (even with audit log), keeping edits/imports immutable.
+export async function excluirContrato(id) {
+  if (!id || typeof id !== 'string') throw new Error('Contrato inválido.');
+  await navigator.locks.request('acdc-db', async () => {
+    await transacao(REGISTROS, 'readwrite', (t) => {
+      t.objectStore('contratos').delete(id);
+    });
   });
   avisarMudanca();
 }

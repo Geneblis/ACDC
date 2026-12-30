@@ -75,6 +75,7 @@ export function instalarChrome() {
       create: async (a) => { abas.criadas.push(a.url); },
       update: async () => {},
       sendMessage: async (id, m) => { abas.enviadas.push(m); return abas.responder(id, m); },
+      onRemoved: evento(),
     },
   };
   function enviar(msg, sender) {

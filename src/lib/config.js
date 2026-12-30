@@ -8,8 +8,6 @@ const RE_EMAIL = /^[\w.+-]{1,64}@[\w-]{1,63}(\.[\w-]{1,63}){1,5}$/;
 export const CFG = {
   // { sigla, nome, termos: [], email, avisos: receives every alert e-mail }
   setores: [],
-  // Auxiliary 1:N catalog: { codigo, descricao }
-  naturezas: [],
   vigencia: { ...VIGENCIA_PADRAO },
   extracao: { ...EXTRACAO_PADRAO },
   modalidades: [
@@ -23,7 +21,7 @@ export const CFG = {
   ],
   alertas: { ordinaria: [90, 30, 3], ultimo_ciclo: [90, 60, 3] },
   normas: {
-    RN01: 'A vigência total não pode ultrapassar o limite configurado, contado da data de celebração (referência: art. 71 da Lei nº 13.303/2016).',
+    RN01: 'A vigência total não pode ultrapassar o limite configurado, contado da data de celebração (conforme a legislação aplicável à instituição).',
     RN04: 'Último ciclo: a renovação ordinária está bloqueada.',
   },
   termos: {
@@ -57,36 +55,30 @@ export const CFG = {
       'publicação',
       'extrato',
       'doe',
+      'dou',
+      'dom',
+      'diário oficial',
     ],
     documento_contrato: ['contrato', 'termo aditivo'],
     ignorar: ['minuta', 'extrato'],
   },
 };
 
-export const SETORES_PADRAO_AGE = [
-  { sigla: 'GERAD', nome: 'Gerência de Administração / Contratos', termos: ['contratos', 'administração', 'aditivo', 'renovação'], email: '', avisos: true },
-  { sigla: 'GPLAD/OUVIDORIA', nome: 'Gerência de Planejamento, Administração e Ouvidoria', termos: ['gplad', 'ouvidoria', 'planejamento', 'ddo'], email: '', avisos: false },
-  { sigla: 'RH', nome: 'Recursos Humanos', termos: ['recursos humanos', 'pessoal', 'gestão de pessoas'], email: '', avisos: false },
-  { sigla: 'GECOI', nome: 'Gerência de Controle Interno', termos: ['controle interno', 'auditoria'], email: '', avisos: false },
-  { sigla: 'ASCOM', nome: 'Assessoria de Comunicação', termos: ['comunicação', 'imprensa', 'publicidade'], email: '', avisos: false },
-  { sigla: 'SUTIC', nome: 'Superintendência de Tecnologia da Informação e Comunicação', termos: ['ti', 'tic', 'tecnologia', 'sistemas', 'informática'], email: '', avisos: false },
-  { sigla: 'SUPEN', nome: 'Superintendência de Engenharia e Projetos', termos: ['engenharia', 'obras', 'manutenção'], email: '', avisos: false },
-  { sigla: 'SUOPE', nome: 'Superintendência de Operações', termos: ['operações', 'operacional'], email: '', avisos: false },
-  { sigla: 'SUCRE', nome: 'Superintendência de Crédito', termos: ['crédito', 'fomento', 'financiamento'], email: '', avisos: false },
-  { sigla: 'ASJUR', nome: 'Assessoria Jurídica', termos: ['jurídico', 'sujur', 'parecer', 'doe'], email: '', avisos: false },
-  { sigla: 'PRESI', nome: 'Presidência', termos: ['presidência', 'diretoria', 'gabinete'], email: '', avisos: false },
-  { sigla: 'SUFIN', nome: 'Superintendência Financeira', termos: ['financeiro', 'orçamento', 'ddo'], email: '', avisos: false },
-];
-
-export const NATUREZAS_PADRAO_AGE = [
-  { codigo: '3.3.90.30', descricao: 'Material de consumo' },
-  { codigo: '3.3.90.35', descricao: 'Serviços de consultoria' },
-  { codigo: '3.3.90.36', descricao: 'Outros serviços de terceiros - pessoa física' },
-  { codigo: '3.3.90.39', descricao: 'Outros serviços de terceiros - pessoa jurídica' },
-  { codigo: '3.3.90.40', descricao: 'Serviços de tecnologia da informação e comunicação - PJ' },
-  { codigo: '3.3.90.47', descricao: 'Obrigações tributárias e contributivas' },
-  { codigo: '4.4.90.52', descricao: 'Equipamentos e material permanente' },
-];
+export function hostSeiValido(host) {
+  if (typeof host !== 'string' || !host || host.length > 255) return false;
+  if (!/^[a-z0-9.-]+(?::\d{1,5})?$/i.test(host)) return false;
+  const hostname = host.split(':')[0];
+  if (!hostname || hostname.includes('..') || /^[.-]|[.-]$/.test(hostname)) return false;
+  try {
+    const u = new URL(`https://${host}`);
+    if (u.host.toLowerCase() !== host.toLowerCase()) return false;
+    if (u.username || u.password || u.pathname !== '/') return false;
+    if (u.port && (Number(u.port) < 1 || Number(u.port) > 65535)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const ehObjeto = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const texto = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -105,18 +97,9 @@ export function lerSetor({ sigla, nome, termos, email, avisos }) {
   return s;
 }
 
-// Reads one expense nature (table 1:N) typed by the user. Throws a clear message on invalid input.
-export function lerNatureza({ codigo, descricao }) {
-  const n = { codigo: texto(codigo, 40), descricao: texto(descricao, 200) };
-  if (!n.codigo || !/^[\p{L}\p{N}.\-_/]+$/u.test(n.codigo)) {
-    throw new Error('Informe um código válido para a natureza de despesa (ex.: 3.3.90.39).');
-  }
-  return n;
-}
-
 const inteiro = (v, min, max, padrao) => (Number.isInteger(Number(v)) && v !== '' && v != null && Number(v) >= min && Number(v) <= max ? Number(v) : padrao);
 
-// Stored or imported settings -> safe settings. Invalid sectors/expense codes are dropped.
+// Stored or imported settings -> safe settings. Invalid sectors are dropped.
 export function sanearAjustes(bruto) {
   const b = ehObjeto(bruto) ? bruto : {};
   const v = ehObjeto(b.vigencia) ? b.vigencia : {};
@@ -128,16 +111,8 @@ export function sanearAjustes(bruto) {
       setores.set(s.sigla.toLowerCase(), s);
     } catch { /* invalid entry */ }
   }
-  const naturezas = new Map();
-  for (const x of Array.isArray(b.naturezas) ? b.naturezas.slice(0, 500) : []) {
-    try {
-      const n = lerNatureza(x);
-      naturezas.set(n.codigo.toLowerCase(), n);
-    } catch { /* invalid entry */ }
-  }
   return {
     setores: [...setores.values()],
-    naturezas: [...naturezas.values()],
     vigencia: {
       limite_meses: inteiro(v.limite_meses, 1, 600, VIGENCIA_PADRAO.limite_meses),
       ciclo_meses: inteiro(v.ciclo_meses, 1, 600, VIGENCIA_PADRAO.ciclo_meses),

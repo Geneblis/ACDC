@@ -15,14 +15,14 @@ export const tiposVigencia = () => [
 ];
 
 // Fields whose changes go to the append-only audit log.
-export const CAMPOS_AUDITADOS = ['gestor', 'fiscal', 'valor', 'naturezas_despesa'];
+export const CAMPOS_AUDITADOS = ['gestor', 'fiscal', 'valor'];
 
 export const PAPEIS_CONTATO = [['gestor', 'Gestor'], ['fiscal', 'Fiscal'], ['preposto', 'Preposto']];
 
-// The 24 inventory fields (order = export order).
+// The 23 inventory fields (order = export order).
 export const CAMPOS_INVENTARIO = [
+  { key: 'sei', label: 'N° PROCESSO SEI', secao: 'Identificação', obrigatorio: true },
   { key: 'numero_processo', label: 'N° PROCESSO INTERNO', secao: 'Identificação', obrigatorio: true },
-  { key: 'sei', label: 'SEI', secao: 'Identificação', obrigatorio: true },
   { key: 'modalidade', label: 'MODALIDADE N°', secao: 'Identificação', obrigatorio: true },
   { key: 'numero_contrato', label: 'Nº DO CONTRATO', secao: 'Identificação', obrigatorio: true },
   { key: 'fornecedor', label: 'FORNECEDOR', secao: 'Fornecedor e Objeto', obrigatorio: true },
@@ -30,7 +30,6 @@ export const CAMPOS_INVENTARIO = [
   { key: 'objeto', label: 'OBJETO', secao: 'Fornecedor e Objeto', obrigatorio: true },
   { key: 'objeto_aditado', label: 'OBJETO ADITADO', secao: 'Fornecedor e Objeto' },
   { key: 'valor', label: 'VALOR', secao: 'Financeiro e Orçamentário', obrigatorio: true, auditado: true },
-  { key: 'naturezas_despesa', label: 'NATUREZA DE DESPESAS', secao: 'Financeiro e Orçamentário', obrigatorio: true, auditado: true },
   { key: 'observacoes', label: 'DETALHAMENTO / OBSERVAÇÕES', secao: 'Geral' },
   { key: 'data_celebracao', label: 'DATA CELEBRAÇÃO', secao: 'Vigência e Prazos', obrigatorio: true },
   { key: 'vigencia_meses', label: 'VIGÊNCIA', secao: 'Vigência e Prazos', obrigatorio: true },

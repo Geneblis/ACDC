@@ -8,8 +8,27 @@ import { parseBR, diaSemana, formatBR } from './dates.js';
 export const LIMITE_TEXTO = 400_000;
 const DATA = String.raw`\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}º?\s+de\s+[a-zç]{4,9}\s+de\s+\d{4}`;
 
+function isValidCPF(digits) {
+  const c = String(digits || '').replace(/\D/g, '');
+  if (c.length !== 11 || /^(\d)\1+$/.test(c)) return false;
+  const calc = (len) => {
+    let sum = 0;
+    for (let i = 0; i < len; i++) sum += Number(c[i]) * (len + 1 - i);
+    const r = (sum * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return calc(9) === Number(c[9]) && calc(10) === Number(c[10]);
+}
+
+export function mascararDadosSensiveis(texto) {
+  return String(texto || '')
+    .replace(/(?<!\d)(\d{3}\.\d{3}\.\d{3}-\d{2})(?!\d)/g, (m) => (isValidCPF(m) ? '[CPF OMITIDO]' : m))
+    .replace(/(\bcpf\b[^0-9]{0,15})(\d{11})(?!\d)/gi, (m, prefix, digits) => (isValidCPF(digits) ? `${prefix}[CPF OMITIDO]` : m));
+}
+
 const norm = (t) => String(t || '').slice(0, LIMITE_TEXTO).replace(/\s+/g, ' ');
-const trecho = (t, i, len) => t.slice(Math.max(0, i - 80), i + len + 80).trim();
+const normLinhas = (t) => String(t || '').slice(0, LIMITE_TEXTO).replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ');
+const trecho = (t, i, len) => mascararDadosSensiveis(t.slice(Math.max(0, i - 80), i + len + 80).trim());
 const achado = (valor, t, m) => ({ valor, trecho: trecho(t, m.index, m[0].length) });
 
 export function extrairCNPJ(texto) {
@@ -38,8 +57,8 @@ export function extrairNumeroProcesso(texto) {
 
 export function extrairFornecedor(texto) {
   const t = norm(texto);
-  const m = /(?:contratad[ao]|fornecedor|interessados?)\s*:\s*([^,;:()]{3,150}?)(?=\s*(?:[,;()]|\s-\s|cnpj|inscrit|contratante|$))/i.exec(t)
-    || /(?:e\s+(?:a|o)\s+empresa|raz[ãa]o\s+social\s*:?)\s+([^,;:()]{3,150}?)(?=\s*(?:[,;(]|\s-\s|cnpj|inscrit))/i.exec(t);
+  const m = /(?:contratad[ao]|fornecedor|interessados?)\s*:\s*([^,;:()]{3,150}?)(?=\s*(?:[,;()]|\s-\s|cnpj|cpf|inscrit|contratante|$))/i.exec(t)
+    || /(?:e\s+(?:a|o)\s+empresa|raz[ãa]o\s+social\s*:?)\s+([^,;:()]{3,150}?)(?=\s*(?:[,;(]|\s-\s|cnpj|cpf|inscrit))/i.exec(t);
   return m ? achado(m[1].trim(), t, m) : null;
 }
 
@@ -53,14 +72,6 @@ export function extrairValor(texto) {
   const t = norm(texto);
   const m = /(?:valor|preço)[^.]{0,100}?R\$\s*(\d[\d.]{0,20},\d{2})/i.exec(t) || /R\$\s*(\d[\d.]{0,20},\d{2})/.exec(t);
   return m ? achado(Number(m[1].replace(/\./g, '').replace(',', '.')), t, m) : null;
-}
-
-export function extrairNaturezas(texto) {
-  const t = norm(texto);
-  const ms = [...t.matchAll(/\b(\d\.\d\.\d{2}\.\d{2}(?:\.\d{2})?)\b(?:\s*[-–]\s*([^.;,\d]{3,80}))?/g)];
-  if (!ms.length) return null;
-  const vistos = new Map(ms.map((m) => [m[1], { codigo: m[1], descricao: (m[2] || '').trim() }]));
-  return achado([...vistos.values()], t, ms[0]);
 }
 
 export function extrairDataAssinatura(texto) {
@@ -161,7 +172,7 @@ export function classificarDocumento(nome = '', texto = '') {
   if (/apostilamento/.test(n)) return 'Apostilamento';
   if (/\bddo\b|disponibilidade\s+or[çc]ament/.test(n)) return 'DDO';
   if (/portaria|designa[çc][ãa]o|gestor|fiscal/.test(n)) return 'Designação';
-  if (/publica[çc][ãa]o|extrato|\bdoe\b/.test(n)) return 'Publicação';
+  if (/publica[çc][ãa]o|extrato|\bdo[eum]\b|di[áa]rio\s+oficial/.test(n)) return 'Publicação';
   if (/contrato\s+(?:administrativo|n|de\s+)|\bcontrato\b/.test(n)) return 'Contrato Inicial';
   if (/termo\s+aditivo/.test(inicio)) return 'Termo Aditivo';
   if (/apostilamento/.test(inicio)) return 'Apostilamento';
@@ -284,23 +295,25 @@ export function extrairCandidatosDocumento(texto, meta = {}) {
   };
 }
 
+const FIM_PESSOA = String.raw`(?=\s*(?:[,;()\n]|\s-\s|\b(?:cpf|rg|matr[íi]cula|e-?mail|tel(?:efone)?|fone|fiscal|gestor|publicad[oa]|portaria|setor|unidade)\b|\d{3}\.\d{3}|$))`;
+
 export function extrairGestor(texto) {
-  const t = norm(texto);
-  const m = /gestor(?:\s+do\s+contrato)?\s*[:\-–]\s*([^\n,;()]{3,80})/i.exec(t)
+  const t = normLinhas(texto);
+  const m = new RegExp(String.raw`gestor(?:\s+do\s+contrato)?\s*[:\-–]\s*([^\n,;()]{3,80}?)${FIM_PESSOA}`, 'i').exec(t)
     || /designa(?:r|do|da)?\s+(?:o\(a\)\s+servidor\(a\)\s+)?([^\n,;()]{3,80}?)\s+(?:como|para)\s+gestor/i.exec(t);
   return m ? achado(m[1].trim(), t, m) : null;
 }
 
 export function extrairFiscal(texto) {
-  const t = norm(texto);
-  const m = /fiscal(?:\s+(?:t[ée]cnico|operacional|administrativo|do\s+contrato))?\s*[:\-–]\s*([^\n,;()]{3,80})/i.exec(t)
+  const t = normLinhas(texto);
+  const m = new RegExp(String.raw`fiscal(?:\s+(?:t[ée]cnico|operacional|administrativo|do\s+contrato))?\s*[:\-–]\s*([^\n,;()]{3,80}?)${FIM_PESSOA}`, 'i').exec(t)
     || /designa(?:r|do|da)?\s+(?:o\(a\)\s+servidor\(a\)\s+)?([^\n,;()]{3,80}?)\s+(?:como|para)\s+fiscal/i.exec(t);
   return m ? achado(m[1].trim(), t, m) : null;
 }
 
 export function extrairDataPublicacao(texto) {
   const t = norm(texto);
-  const m = new RegExp(String.raw`(?:publicad[oa]\s+(?:no\s+doe(?:-pe)?\s+)?em|data\s+(?:da\s+)?publica[çc][ãa]o)[^0-9]{0,40}(${DATA})`, 'i').exec(t);
+  const m = new RegExp(String.raw`(?:publicad[oa]\s+(?:no\s+(?:di[áa]rio\s+oficial(?:\s+d[aeo]\s+[^\d\n]{1,30})?|do[eum](?:-[a-z]{2})?)\s+)?em|data\s+(?:da\s+)?publica[çc][ãa]o)[^0-9]{0,40}(${DATA})`, 'i').exec(t);
   const valor = m && parseBR(m[1]);
   return valor ? achado(valor, t, m) : null;
 }
@@ -316,7 +329,6 @@ export function extrairCamposContrato(texto) {
       cnpj: extrairCNPJ(texto),
       objeto: extrairObjeto(texto),
       valor: extrairValor(texto),
-      naturezas_despesa: extrairNaturezas(texto),
       data_celebracao: extrairDataAssinatura(texto),
       data_publicacao: extrairDataPublicacao(texto),
       vigencia_meses: extrairVigencia(texto),

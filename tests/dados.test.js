@@ -13,9 +13,10 @@ test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
   const db = sanearBanco({
     versao: 1,
     contratos: [{
-      id: 'a', numero_processo_xyz: 'P-9', valor: 10, naturezas_despesa: '3.3.90.39 - Serviços',
+      id: 'a', numero_processo_xyz: 'P-9', valor: 10,
       contatos: 'a@b.com', objeto_aditado: 'TA 1', log_auditoria: [log('valor')],
       documentos_sei: [{ id: '1', numero_sei: '7012345', nome: 'Contrato (7012345)', campos: ['valor'] }],
+      ciclos: [{ ciclo: 1, inicio: '2026-01-01', termino: '2026-12-31', meses: 12, ta: '1º TA', doc: '7012345' }],
       origens_sei: { valor: { numero_sei: '7012345', nome: 'Contrato', trecho: 'R$ 10' } },
       campos_editados: ['valor'],
     }],
@@ -24,12 +25,13 @@ test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
   });
   const c = db.contratos[0];
   assert.equal(c.numero_processo, 'P-9');
-  assert.deepEqual(c.naturezas_despesa, [{ codigo: '3.3.90.39', descricao: 'Serviços' }]);
   assert.equal(c.contatos.outros, 'a@b.com');
   assert.equal(c.objeto_aditado[0].resumo, 'TA 1');
   assert.equal(c.log_auditoria.length, 1);
   assert.equal(c.documentos_sei[0].numero_sei, '7012345');
+  assert.equal(c.ciclos[0].doc, '7012345');
   assert.equal(c.origens_sei.valor.numero_sei, '7012345');
+  assert.equal('trecho' in c.origens_sei.valor, false);
   assert.deepEqual(c.campos_editados, ['valor']);
   assert.equal('filaA' in db, false);
   assert.equal('filaB' in db, false);
@@ -39,21 +41,21 @@ test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
 test('hostile or broken backups do not break the database', () => {
   assert.throws(() => sanearBanco([]), /inválido/);
   assert.throws(() => sanearBanco({ versao: 99, contratos: [] }), /mais nova/);
-  const db = sanearBanco(JSON.parse('{"contratos":[{"id":{},"valor":"abc","status":"x","termino_vigencia":"2026-99-99","log_auditoria":"x","contatos":[],"origens_sei":{"__proto__":{"p":1}},"__proto__":{"p":1}},null,5]}'));
+  const db = sanearBanco(JSON.parse('{"contratos":[{"id":{},"valor":true,"data_celebracao":"2026-01-01","vigencia_meses":999999999,"status":"x","termino_vigencia":"2026-99-99","log_auditoria":"x","contatos":[],"origens_sei":{"__proto__":{"p":1},"constructor":{"p":1},"prototype":{"p":1}},"__proto__":{"p":1}},null,5]}'));
   assert.equal(db.contratos.length, 1);
   const c = db.contratos[0];
-  assert.deepEqual([c.valor, c.status, c.termino_vigencia, c.log_auditoria], ['', 'Vigente', '', []]);
+  assert.deepEqual([c.valor, c.vigencia_meses, c.status, c.termino_vigencia, c.log_auditoria], ['', '', 'Vigente', '', []]);
+  assert.deepEqual(Object.keys(c.origens_sei), []);
   assert.equal({}.p, undefined);
 });
 
-test('audit log, sectors and expense catalog survive edits and imports', () => {
+test('audit log and sectors survive edits and imports', () => {
   const atual = { ...dbVazio(), contratos: [novoContrato({ id: 'a', valor: 2, log_auditoria: [log('valor')] }), novoContrato({ id: 'b' })] };
   const antigo = { ...dbVazio(), contratos: [novoContrato({ id: 'a', valor: 1 }), novoContrato({ id: 'c' })] };
-  atual.config = sanearAjustes({ setores: [{ sigla: 'A' }], naturezas: [{ codigo: '3.3.90.39', descricao: 'PJ' }] });
-  antigo.config = sanearAjustes({ setores: [{ sigla: 'B' }], naturezas: [{ codigo: '4.4.90.52', descricao: 'Equip' }] });
+  atual.config = sanearAjustes({ setores: [{ sigla: 'A' }] });
+  antigo.config = sanearAjustes({ setores: [{ sigla: 'B' }] });
   const r = mesclarBanco(atual, antigo);
   assert.deepEqual(r.config.setores.map((s) => s.sigla), ['A', 'B']);
-  assert.deepEqual(r.config.naturezas.map((n) => n.codigo), ['3.3.90.39', '4.4.90.52']);
   assert.deepEqual(r.contratos.map((c) => c.id), ['a', 'b', 'c']);
   assert.equal(r.contratos[0].valor, 1);
   assert.doesNotThrow(() => garantirLogImutavel(atual, r));
@@ -61,10 +63,11 @@ test('audit log, sectors and expense catalog survive edits and imports', () => {
   assert.throws(() => garantirLogImutavel(atual, dbVazio()), /trilha de auditoria/);
 });
 
-test('24 columns, no formula injection, decimal comma', () => {
+test('23 columns, no formula injection, decimal comma', () => {
   const linhas = linhasInventario([novoContrato({ numero_contrato: '1/2026', valor: 1234.5, data_celebracao: '2026-01-10' })]);
-  assert.deepEqual(linhas.map((l) => l.length), [24, 24]);
+  assert.deepEqual(linhas.map((l) => l.length), [23, 23]);
   assert.equal(csvEscape('=HYPERLINK("x")'), '"\'=HYPERLINK(""x"")"');
+  assert.equal(csvEscape(' =1+1'), "' =1+1");
   assert.equal(csvEscape(1234.5), '1234,5');
 });
 
@@ -95,6 +98,9 @@ test('new processes: baseline, red ones and dismissal', () => {
   assert.equal(ehNovo(p('2', true), v), false);
   v = registrarLista([p('2')], v, t0 + 2 * DIA);
   assert.equal(ehNovo(p('2', true), v), true);
+  v = registrarLista([p('1')], v, t0 + 190 * DIA);
+  assert.equal(v.ids['1'].em, t0 + 190 * DIA);
+  assert.equal(v.ids['3'], undefined);
   aplicarAjustes({ setores: [{ sigla: 'Jurídico' }] });
   const d = descrever({ id: '9', tipo: 'Licitação: Pregão', especificacao: 'Serviço para o Jurídico' });
   assert.deepEqual([d.relacionado, d.setor], [true, 'Jurídico']);

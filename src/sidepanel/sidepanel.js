@@ -3,11 +3,11 @@
 // Strictly read-only in SEI; nothing is saved to IndexedDB without line-by-line user confirmation.
 
 import {
-  carregar, atualizar, apagarTudo, gravarItem, lerItem, onMudanca,
+  carregar, atualizar, apagarTudo, excluirContrato, gravarItem, lerItem, onMudanca,
 } from '../lib/storage.js';
 import { sanearBanco, mesclarBanco } from '../lib/banco.js';
 import {
-  CFG, lerSetor, lerNatureza, sanearAjustes, SETORES_PADRAO_AGE, NATUREZAS_PADRAO_AGE,
+  CFG, lerSetor, sanearAjustes, hostSeiValido,
 } from '../lib/config.js';
 import {
   STATUS, CAMPOS_INVENTARIO, PAPEIS_CONTATO, tiposVigencia, rotulo,
@@ -17,7 +17,7 @@ import {
 } from '../lib/rulesEngine.js';
 import {
   novoContrato, validarContrato, salvarContrato, aplicarAditivo, camposFaltantes,
-  aplicarRevisaoConfirmada, tratarDocumento, lerNaturezas, textoNaturezas, textoAditados, textoContatos,
+  aplicarRevisaoConfirmada, tratarDocumento, textoAditados, textoContatos,
 } from '../lib/contratos.js';
 import {
   linhasInventario, paraCSV, baixar, montarEmail, mailtoUrl,
@@ -112,7 +112,13 @@ const abrirDocumento = tentar(async (ref) => {
   const valor = String(ref || '').trim();
   if (/^https:/i.test(valor)) {
     const sei = await lerItem('sei');
-    if (!URL.canParse(valor) || new URL(valor).host !== sei?.host) throw new Error('O link não é do SEI reconhecido. Use o nº do documento.');
+    if (!sei?.host || !hostSeiValido(sei.host) || !URL.canParse(valor)) {
+      throw new Error('O link não é do SEI reconhecido. Use o nº do documento.');
+    }
+    const u = new URL(valor);
+    if (u.protocol !== 'https:' || u.username || u.password || u.host !== sei.host || !u.pathname.startsWith('/sei/')) {
+      throw new Error('O link não é do SEI reconhecido. Use o nº do documento.');
+    }
     await chrome.tabs.create({ url: valor });
     return;
   }
@@ -141,6 +147,8 @@ async function acharAbaSei(tabIdPref) {
 }
 
 async function enviarAbaSei(msg, tabIdPref) {
+  const sei = await lerItem('sei');
+  if (!sei?.host) return null;
   const ids = await acharAbaSei(tabIdPref);
   for (const id of ids) {
     const r = await chrome.tabs.sendMessage(id, msg).catch(() => null);
@@ -193,7 +201,7 @@ function adicionarCandidatoCampo(rev, cand, contratoAlvo) {
     ...cand,
     id: `${cand.key}-${rev.campos.length}`,
     // Scalar fields auto-check only the first distinct candidate if not previously manually edited.
-    selecionado: (['naturezas_despesa', 'contatos'].includes(cand.key) || primeiroDesseCampo) && !editadoManual,
+    selecionado: (cand.key === 'contatos' || primeiroDesseCampo) && !editadoManual,
   });
 }
 
@@ -209,6 +217,46 @@ function adicionarProrrogacao(rev, p) {
   });
 }
 
+const RE_PROC_SEI_TEXTO = /\b\d{4,12}\.\d{5,8}\/\d{4}-\d{2}\b/;
+
+function garantirCampoSeiRevisao(rev, contratoAlvo) {
+  const existentes = rev.campos.filter((x) => x.key === 'sei');
+  if (rev.numero && !existentes.some((x) => String(x.valor ?? '').trim() === rev.numero)) {
+    const manualVazio = rev.campos.find((x) => x.id === 'sei-manual' && !String(x.valor ?? '').trim());
+    if (manualVazio) {
+      manualVazio.valor = rev.numero;
+      manualVazio.selecionado = true;
+    } else {
+      const editadoManual = contratoAlvo?.campos_editados?.includes('sei');
+      rev.campos.unshift({
+        id: `sei-${rev.campos.length}`,
+        key: 'sei',
+        valor: rev.numero,
+        numero_sei: '',
+        nome_doc: 'Processo SEI',
+        pagina: null,
+        trecho: 'Número do processo aberto no SEI.',
+        selecionado: !editadoManual && !existentes.some((x) => x.selecionado),
+      });
+    }
+  } else if (rev.targetId === 'novo' && !existentes.length) {
+    rev.campos.unshift({
+      id: 'sei-manual',
+      key: 'sei',
+      valor: rev.numero || '',
+      numero_sei: '',
+      nome_doc: 'Processo SEI',
+      pagina: null,
+      trecho: 'Informe ou confirme o nº do processo SEI.',
+      selecionado: true,
+    });
+  }
+  const seiRows = rev.campos.filter((x) => x.key === 'sei');
+  if (rev.targetId === 'novo' && seiRows.length && !seiRows.some((x) => x.selecionado)) {
+    seiRows[0].selecionado = true;
+  }
+}
+
 async function processarRespostaDocumento(rev, resp, contratoAlvo) {
   const doc = resp.doc || {};
   const numeroSei = doc.numero_sei || extrairNumeroSeiDoc(doc.nome || '');
@@ -219,8 +267,9 @@ async function processarRespostaDocumento(rev, resp, contratoAlvo) {
   const processarTexto = (txt, pagina = null) => {
     const ext = extrairCandidatosDocumento(txt, { ...metaBase, pagina });
     if (categoria === 'Outro' && ext.categoria_sugerida) categoria = ext.categoria_sugerida;
-    if (rev.numero) {
-      adicionarCandidatoCampo(rev, { key: 'sei', valor: rev.numero, numero_sei: '', nome_doc: 'Processo SEI', pagina: null, trecho: 'Número do processo aberto no SEI.' }, contratoAlvo);
+    if (!rev.numero) {
+      const achadoSei = RE_PROC_SEI_TEXTO.exec(txt)?.[0];
+      if (achadoSei) rev.numero = achadoSei;
     }
     const setor = reconhecerSetor(txt);
     if (setor) {
@@ -251,6 +300,7 @@ async function processarRespostaDocumento(rev, resp, contratoAlvo) {
       rev.avisos.push(`${numeroSei ? `N° SEI ${numeroSei} — ` : ''}${nomeDoc}: falha ao decodificar PDF localmente.`);
     }
   }
+  garantirCampoSeiRevisao(rev, contratoAlvo);
 
   rev.stats.docsLidos++;
   if (doc.id !== 'dados' && doc.id !== 'andamentos') {
@@ -392,7 +442,6 @@ async function cardProcessoAberto() {
 
 const DATAS = ['data_celebracao', 'inicio_vigencia', 'termino_vigencia', 'data_publicacao'];
 const fmtValorRevisao = (k, v) => {
-  if (k === 'naturezas_despesa') return Array.isArray(v) ? textoNaturezas(v, '; ') : String(v ?? '');
   if (k === 'ultimo_recebimento_sei') return textoRecebimento(v);
   if (k === 'contatos') return typeof v === 'string' ? v : textoContatos(v, '; ');
   if (k === 'valor' && v !== '') return fmtBRL(v);
@@ -403,6 +452,7 @@ function telaRevisao(db) {
   const r = revisao;
   const mesmoSei = db.contratos.filter((c) => onlyDigits(c.sei) === onlyDigits(r.numero) && onlyDigits(r.numero));
   const contratoAlvo = r.targetId !== 'novo' ? db.contratos.find((c) => c.id === r.targetId) : null;
+  garantirCampoSeiRevisao(r, contratoAlvo);
 
   const selAlvo = h('select', {
     onchange: (e) => { r.targetId = e.target.value; render(); },
@@ -410,7 +460,7 @@ function telaRevisao(db) {
   },
   h('option', { value: 'novo', selected: r.targetId === 'novo' }, `+ Criar UM novo contrato (${r.numero || 'sem nº SEI'})`),
   ...db.contratos.map((c) => h('option', { value: c.id, selected: r.targetId === c.id },
-    `${c.numero_contrato || c.sei || 'Sem nº'} — ${c.fornecedor || 'Fornecedor não informado'}`)));
+    `${c.sei || c.numero_contrato || 'Sem nº'} — ${c.fornecedor || 'Fornecedor não informado'}`)));
 
   const confirmar = tentar(async () => {
     const base = r.targetId === 'novo' ? null : db.contratos.find((c) => c.id === r.targetId);
@@ -499,12 +549,14 @@ function telaRevisao(db) {
     ...r.campos.map((item) => {
       const atualVal = contratoAlvo ? fmtValorRevisao(item.key, contratoAlvo[item.key]) : '';
       const editManual = contratoAlvo?.campos_editados?.includes(item.key);
-      const valInput = item.key === 'naturezas_despesa' || item.key === 'ultimo_recebimento_sei'
+      const valInput = item.key === 'ultimo_recebimento_sei'
         ? h('div', { className: 'meta' }, fmtValorRevisao(item.key, item.valor))
         : h('input', {
           type: DATAS.includes(item.key) ? 'date' : item.key === 'valor' || item.key === 'vigencia_meses' ? 'number' : 'text',
           step: item.key === 'valor' ? '0.01' : undefined,
+          placeholder: item.key === 'sei' ? 'Ex.: 0001.000123/2026-11' : undefined,
           value: item.valor ?? '',
+          oninput: (e) => { item.valor = e.target.value.trim(); },
           onchange: (e) => { item.valor = e.target.value.trim(); },
         });
       return h('div', { className: 'rev-row' },
@@ -515,7 +567,7 @@ function telaRevisao(db) {
               checked: item.selecionado,
               onchange: (e) => {
                 item.selecionado = e.target.checked;
-                if (e.target.checked && !['naturezas_despesa', 'contatos'].includes(item.key)) {
+                if (e.target.checked && item.key !== 'contatos') {
                   r.campos.forEach((other) => { if (other.key === item.key && other.id !== item.id) other.selecionado = false; });
                   render();
                 }
@@ -561,6 +613,49 @@ async function listarNovos() {
 
 const NOMES_ALERTA = { NOVO_DOC: 'NOVO DOCUMENTO' };
 
+const confirmarExcluirContrato = tentar(async (c) => {
+  if (!c?.id) return;
+  if ((c.log_auditoria || []).length > 0) {
+    if (!confirm('Este contrato possui trilha de auditoria imutável. Deseja realmente excluir este registro individual (eliminação LGPD)?')) return;
+    if (!confirm('Confirmação final: excluir definitivamente este contrato e sua trilha local? Não há como desfazer.')) return;
+  } else if (!confirm('Excluir este contrato? Não há como desfazer.')) {
+    return;
+  }
+  await excluirContrato(c.id);
+  if (editando === c.id) fecharForm();
+  avisar('ok', 'Contrato excluído localmente.');
+  await render();
+});
+
+const apagarNovoProcesso = tentar(async (p) => {
+  if (!p?.id || !confirm(`Apagar o processo ${p.numero} da lista de novos?`)) return;
+  await navigator.locks.request('acdc-vistos', async () => {
+    const vistos = await lerItem('vistos') || vistosVazio();
+    vistos.ids[p.id] = { em: Date.now(), analisado: true };
+    await gravarItem('vistos', vistos);
+    const processos = await sessao('processos') || [];
+    await chrome.storage.session.set({ processos: processos.filter((x) => x.id !== p.id) });
+  });
+  avisar('ok', 'Processo removido de novos.');
+  await render();
+});
+
+const apagarTodosNovos = tentar(async () => {
+  const novos = (await listarNovos()).filter((p) => p.relacionado);
+  if (!novos.length || !confirm(`Apagar todos os ${novos.length} processo(s) da lista de novos?`)) return;
+  const ids = new Set(novos.map((p) => p.id));
+  await navigator.locks.request('acdc-vistos', async () => {
+    const vistos = await lerItem('vistos') || vistosVazio();
+    const agora = Date.now();
+    for (const id of ids) vistos.ids[id] = { em: agora, analisado: true };
+    await gravarItem('vistos', vistos);
+    const processos = await sessao('processos') || [];
+    await chrome.storage.session.set({ processos: processos.filter((x) => !ids.has(x.id)) });
+  });
+  avisar('ok', 'Processos novos removidos.');
+  await render();
+});
+
 async function telaAlertas(db) {
   const itens = listarPendencias(db);
   const novos = (await listarNovos()).filter((p) => p.relacionado);
@@ -587,10 +682,12 @@ async function telaAlertas(db) {
         h('div', { className: 'card-topo' },
           h('div', { className: 'card-titulo-wrap' },
             pilula(NOMES_ALERTA[i.tipo] || i.tipo, badgeTipo(i)),
-            h('strong', {}, i.numero_contrato || c.sei || '—')),
+            h('strong', {}, c.sei || i.numero_contrato || '—')),
           prazo && h('span', { className: 'prazo-tag' }, prazo)),
         h('div', { className: 'card-sub' }, i.fornecedor || 'Fornecedor não informado'),
-        c.sei && h('div', { className: 'meta-pills' }, pillSei(c.sei, 'Processo SEI')),
+        h('div', { className: 'meta-pills' },
+          c.sei && pillSei(c.sei, 'Processo SEI'),
+          i.numero_contrato && pilula(`Contrato ${i.numero_contrato}`, 'neutro')),
         i.doc_nome && h('div', { className: 'meta' }, i.doc_nome),
         i.ultimoCiclo && h('div', { className: 'meta' }, CFG.normas.RN04),
         h('div', { className: 'card-acoes' },
@@ -609,6 +706,8 @@ async function telaAlertas(db) {
     }),
     novos.length > 0 && h('details', { className: 'bloco' },
       h('summary', { className: 'resumo-click' }, `Processos não abertos no SEI (${novos.length})`),
+      h('div', { className: 'card-acoes' },
+        botao('Apagar todos os novos', apagarTodosNovos, 'mini perigo')),
       ...novos.map((p) => h('div', { className: `card ${p.vermelho ? 'g0' : 'g4'}` },
         h('div', { className: 'card-topo' },
           h('strong', {}, p.numero),
@@ -623,7 +722,8 @@ async function telaAlertas(db) {
               await gravarItem('vistos', vistos);
             });
             render();
-          })))))),
+          })),
+          botao('Apagar', () => apagarNovoProcesso(p), 'mini perigo'))))),
   ];
 }
 
@@ -641,7 +741,7 @@ function passaNosFiltros(c, codigo) {
   if (filtros.alerta && codigo !== filtros.alerta) return false;
   const texto = semAcento([
     c.numero_contrato, c.numero_processo, c.sei, onlyDigits(c.sei), c.fornecedor, c.cnpj, onlyDigits(c.cnpj), c.objeto, c.gestor, c.fiscal,
-    c.observacoes, c.modalidade, c.status, textoDoSetor(c.setor_responsavel), textoNaturezas(c.naturezas_despesa),
+    c.observacoes, c.modalidade, c.status, textoDoSetor(c.setor_responsavel),
     ...(c.documentos_sei || []).map((d) => `${d.numero_sei} ${d.nome} ${d.categoria || ''}`),
   ].join(' '));
   return semAcento(filtros.busca).split(/\s+/).every((p) => texto.includes(p));
@@ -662,13 +762,14 @@ function cartaoContrato(c) {
 
   return h('div', { className: `card sem-${al.semaforo}` },
     h('div', { className: 'card-topo' },
-      h('strong', {}, c.numero_contrato || c.sei || 'Sem número'),
+      h('strong', {}, c.sei || c.numero_contrato || 'Sem número'),
       h('div', { className: 'topo-badges' },
         semRenovacao && pilula('5º Ano', 'roxo'),
         al.codigo && h('span', { className: `badge ${al.semaforo}` }, al.codigo))),
     h('div', { className: 'card-sub' }, c.fornecedor || 'Fornecedor não informado'),
     h('div', { className: 'meta-pills' },
       c.sei && pillSei(c.sei, 'Processo SEI'),
+      c.numero_contrato && pilula(`Contrato ${c.numero_contrato}`, 'neutro'),
       pilula(c.status, c.status === 'Em renovação' ? 'amarelo' : c.status === 'Vigente' ? 'verde' : 'neutro'),
       c.setor_responsavel && pilula(c.setor_responsavel, 'azul'),
       c.valor !== '' && c.valor != null && pilula(fmtBRL(c.valor), 'neutro'),
@@ -682,7 +783,8 @@ function cartaoContrato(c) {
     ),
     faltam.length > 0 && h('div', { className: 'meta aviso-inline', title: faltam.join(', ') }, `Faltam ${faltam.length} campo(s) obrigatório(s)`),
     h('div', { className: 'card-acoes' },
-      botao('Editar', () => abrirContrato(c.id), 'prim mini')),
+      botao('Editar', () => abrirContrato(c.id), 'prim mini'),
+      botao('Excluir', () => confirmarExcluirContrato(c), 'mini perigo')),
     botoesSei(c.sei));
 }
 
@@ -700,16 +802,34 @@ async function telaInventario(db) {
   const lista = h('div');
   const desenhar = () => {
     const achados = db.contratos.filter((c) => passaNosFiltros(c, alertas.get(c.id)?.codigo));
-    lista.replaceChildren(
+    lista.replaceChildren(...[
       h('p', { className: 'meta' }, `${achados.length} de ${total} contrato(s)`),
       !achados.length && h('div', { className: 'empty-state' },
         h('strong', {}, total ? 'Nenhum resultado' : 'Inventário vazio'),
         h('p', { className: 'meta' }, total ? 'Ajuste a busca ou filtros.' : 'Abra um processo no SEI e clique em "Analisar este processo" ou "Extrair desta tela".')),
-      ...achados.map(cartaoContrato));
+      ...achados.map(cartaoContrato),
+    ].filter(Boolean));
   };
   const filtro = (k, nome, opcoes) => selectEl(opcoes, filtros[k], {
     onchange: (e) => { filtros[k] = e.target.value; desenhar(); }, attrs: { 'aria-label': nome },
   }, nome);
+  const buscaInput = h('input', {
+    type: 'search', placeholder: 'Buscar N° SEI, contrato, fornecedor, setor, doc...', value: filtros.busca,
+    oninput: (e) => { filtros.busca = e.target.value; desenhar(); }, attrs: { 'aria-label': 'Buscar' },
+  });
+  const irParaProcessoDaBusca = () => {
+    const q = filtros.busca.trim();
+    const numDireto = /\d[\d.-]{4,30}\/\d{4}(?:-\d{1,2})?/.exec(q)?.[0];
+    if (numDireto) return irPara('processo', numDireto);
+    const achados = db.contratos.filter((c) => passaNosFiltros(c, alertas.get(c.id)?.codigo));
+    const temFiltro = Boolean(q) || Object.entries(filtros).some(([k, v]) => k !== 'busca' && v) || achados.length === 1;
+    const alvo = temFiltro && achados.find((c) => c.sei);
+    if (alvo) return irPara('processo', alvo.sei);
+    if (q.length >= 3 && q.length <= 60 && /\d/.test(q) && !/\s/.test(q)) return irPara('processo', q);
+    avisar('aviso', 'Digite o nº SEI ou filtre um processo na busca para abrir no SEI.');
+    buscaInput.focus?.();
+    return undefined;
+  };
   desenhar();
   return [
     procCard,
@@ -720,17 +840,14 @@ async function telaInventario(db) {
       kpiCard(criticos, 'Críticos', criticos ? 'vermelho' : 'neutro', () => { filtros.status = ''; filtros.alerta = criticos ? 'D-30' : ''; render(); }),
       kpiCard(ultimoCiclo, '5º Ano', ultimoCiclo ? 'roxo' : 'neutro')),
     h('div', { className: 'filtros' },
-      h('input', {
-        type: 'search', placeholder: 'Buscar contrato, N° SEI, fornecedor, setor, doc...', value: filtros.busca,
-        oninput: (e) => { filtros.busca = e.target.value; desenhar(); }, attrs: { 'aria-label': 'Buscar' },
-      }),
+      buscaInput,
       filtro('status', 'Status', STATUS),
       filtro('setor', 'Setor', unicos(db.contratos.map((c) => c.setor_responsavel))),
       filtro('gestor', 'Gestor', unicos(db.contratos.map((c) => c.gestor))),
       filtro('alerta', 'Alerta', unicos([...alertas.values()].map((a) => a.codigo))),
       filtro('modalidade', 'Modalidade', CFG.modalidades)),
     h('div', { className: 'barra' },
-      botao('Analisar este processo', () => analisarProcessoAberto(), 'prim mini'),
+      botao('Ir ao processo da busca', irParaProcessoDaBusca, 'prim mini'),
       botao('Extrair desta tela', () => extrairTelaIndividual(), 'mini'),
       botao('+ Novo contrato', () => { fecharForm(); editando = 'novo'; render(); }, 'mini')),
     lista,
@@ -744,66 +861,9 @@ function lerFormulario(form) {
   for (const { key } of CAMPOS_INVENTARIO) if (!['alerta', 'objeto_aditado'].includes(key)) dados[key] = v(key);
   for (const k of ['valor', 'vigencia_meses']) if (dados[k] !== '') dados[k] = Number(dados[k]);
   if (isValidCNPJ(dados.cnpj)) dados.cnpj = formatCNPJ(dados.cnpj);
-  dados.naturezas_despesa = lerNaturezas(dados.naturezas_despesa);
   dados.contatos = { outros: v('contato_outros') };
   for (const [p] of PAPEIS_CONTATO) dados.contatos[p] = { email: v(`contato_${p}_email`), telefone: v(`contato_${p}_telefone`) };
   return dados;
-}
-
-function widgetNaturezas(iniciais = [], onChange = () => {}) {
-  let lista = Array.isArray(iniciais) ? iniciais.map((n) => ({ codigo: n.codigo || '', descricao: n.descricao || '' })) : [];
-  const hidden = h('textarea', { name: 'naturezas_despesa', hidden: true, value: textoNaturezas(lista) });
-  const chips = h('div', { className: 'nat-lista' });
-  const sincronizar = () => {
-    hidden.value = textoNaturezas(lista);
-    onChange(lista);
-    chips.replaceChildren(
-      !lista.length && h('span', { className: 'meta' }, 'Nenhuma natureza vinculada.'),
-      ...lista.map((n, idx) => h('div', { className: 'nat-chip' },
-        h('span', { className: 'nat-chip-txt' }, h('strong', {}, n.codigo || '—'), n.descricao ? ` — ${n.descricao}` : ''),
-        h('button', {
-          type: 'button',
-          className: 'nat-rem',
-          title: 'Remover natureza',
-          onclick: () => { lista = lista.filter((_, i) => i !== idx); sincronizar(); },
-        }, '×'))));
-  };
-  const codInput = h('input', { type: 'text', placeholder: 'Código (3.3.90.39)', maxLength: 40 });
-  const descInput = h('input', { type: 'text', placeholder: 'Descrição', maxLength: 200 });
-  const catOpts = CFG.naturezas.map((n) => [n.codigo, n.descricao].filter(Boolean).join(' - '));
-  const catalogo = catOpts.length > 0 && h('select', {
-    onchange: (e) => {
-      const idx = catOpts.indexOf(e.target.value);
-      if (idx < 0) return;
-      const item = CFG.naturezas[idx];
-      if (!lista.some((x) => x.codigo === item.codigo)) {
-        lista = [...lista, { codigo: item.codigo, descricao: item.descricao }];
-        sincronizar();
-      }
-      e.target.value = '';
-    },
-    attrs: { 'aria-label': 'Escolher do catálogo de naturezas' },
-  },
-  h('option', { value: '' }, 'Selecionar do catálogo...'),
-  ...catOpts.map((o) => h('option', { value: o }, o)));
-
-  const adicionar = () => {
-    const codigo = codInput.value.trim();
-    const descricao = descInput.value.trim();
-    if (!codigo && !descricao) return;
-    if (codigo && lista.some((x) => x.codigo === codigo)) { avisar('aviso', `A natureza ${codigo} já está vinculada.`); return; }
-    lista = [...lista, { codigo, descricao }];
-    codInput.value = '';
-    descInput.value = '';
-    sincronizar();
-  };
-
-  sincronizar();
-  return h('div', { className: 'nat-box' },
-    hidden,
-    chips,
-    catalogo,
-    h('div', { className: 'nat-add' }, codInput, descInput, botao('+ Vincular', adicionar, 'mini')));
 }
 
 function blocoDocumentosSei(c) {
@@ -864,14 +924,14 @@ function telaContrato(db) {
     const limite = CFG.vigencia.limite_meses;
     const ciclo = cicloAtual(temp);
     const cor = acum > limite ? 'vermelho' : av.regra === 'RN04' || av.regra === 'RN01' ? 'roxo' : acum >= limite * 0.8 ? 'amarelo' : 'verde';
-    medidorVigencia.replaceChildren(
+    medidorVigencia.replaceChildren(...[
       h('div', { className: 'card-topo' },
         h('strong', {}, `Ciclo ${ciclo}/${CFG.vigencia.max_aditivos} · ${acum}/${limite}m`),
         a.codigo && h('span', { className: `badge ${a.semaforo}` }, a.codigo)),
       temp.termino_vigencia && h('div', { className: 'meta' }, `Término previsto: ${formatBR(temp.termino_vigencia)}`),
       barraProgresso(Math.min(acum, limite), limite, cor),
       acum > limite && h('div', { className: 'msg erro' }, `${av.motivo || 'Acima do limite.'}`),
-    );
+    ].filter(Boolean));
   };
 
   const cnpjPill = h('span', { className: 'pill-inline' });
@@ -925,8 +985,6 @@ function telaContrato(db) {
         form.append(h('div', { className: 'campo-readonly' },
           h('span', { className: 'campo-rotulo' }, rotulo(f.key)),
           h('p', { className: 'meta' }, textoAditados(c.objeto_aditado, ' | ') || 'Nenhum registro')));
-      } else if (f.key === 'naturezas_despesa') {
-        form.append(campo(`${rotulo(f.key)}${f.obrigatorio ? ' *' : ''}`, widgetNaturezas(c.naturezas_despesa), '', extrasCampo(f)));
       } else if (f.key === 'contatos') {
         form.append(h('div', { className: 'campo-grupo' },
           h('span', { className: 'campo-rotulo' }, `${rotulo(f.key)} *`, extrasCampo(f)),
@@ -956,16 +1014,11 @@ function telaContrato(db) {
   form.append(h('div', { className: 'card-acoes form-rodape' },
     h('button', { className: 'btn prim', type: 'submit' }, 'Salvar'),
     botao('Cancelar', () => { fecharForm(); render(); }, ''),
-    existente && !existente.log_auditoria.length && botao('Excluir', tentar(async () => {
-      if (!confirm('Excluir este contrato? Não há como desfazer.')) return;
-      await atualizar((d) => { d.contratos = d.contratos.filter((x) => x.id !== existente.id); });
-      fecharForm();
-      await render();
-    }), 'perigo')));
+    existente && botao('Excluir', () => confirmarExcluirContrato(existente), 'perigo')));
 
   return [
     h('div', { className: 'card-topo form-topo' },
-      h('strong', {}, existente ? `Editar ${c.numero_contrato || c.sei || 'contrato'}` : 'Novo contrato'),
+      h('strong', {}, existente ? `Editar ${c.sei || c.numero_contrato || 'contrato'}` : 'Novo contrato'),
       h('div', { className: 'card-acoes' },
         botao('Extrair desta tela', () => extrairTelaIndividual(), 'mini'),
         botao('Analisar processo', () => analisarProcessoAberto(), 'prim mini'))),
@@ -1089,7 +1142,7 @@ function formSetor(s, unidade) {
     }),
   },
   h('strong', {}, s ? `Editar ${s.sigla}` : 'Adicionar setor'),
-  campo('Sigla *', h('input', { id: 'setor-sigla', name: 'sigla', value: s?.sigla || '', maxLength: 60, required: true, placeholder: 'ex.: GERAD' })),
+  campo('Sigla *', h('input', { id: 'setor-sigla', name: 'sigla', value: s?.sigla || '', maxLength: 60, required: true, placeholder: 'ex.: CONTRATOS' })),
   !s && unidade && !CFG.setores.some((x) => semAcento(x.sigla) === semAcento(unidade))
     && botao(`Usar minha unidade: ${unidade}`, () => { form.elements.sigla.value = unidade; }),
   campo('Nome completo', h('input', { name: 'nome', value: s?.nome || '', maxLength: 200 })),
@@ -1102,67 +1155,9 @@ function formSetor(s, unidade) {
   return form;
 }
 
-const carregarPadraoAge = tentar(async () => {
-  await atualizar((d) => {
-    const setores = [...d.config.setores];
-    for (const s of SETORES_PADRAO_AGE) {
-      if (!setores.some((x) => semAcento(x.sigla) === semAcento(s.sigla))) setores.push(s);
-    }
-    const naturezas = [...(d.config.naturezas || [])];
-    for (const n of NATUREZAS_PADRAO_AGE) {
-      if (!naturezas.some((x) => x.codigo.toLowerCase() === n.codigo.toLowerCase())) naturezas.push(n);
-    }
-    d.config = sanearAjustes({ ...d.config, setores, naturezas });
-  });
-  avisar('ok', 'Setores e naturezas padrão carregados.');
-  await render();
-});
-
-const carregarNaturezasPadrao = tentar(async () => {
-  await atualizar((d) => {
-    const naturezas = [...(d.config.naturezas || [])];
-    for (const n of NATUREZAS_PADRAO_AGE) {
-      if (!naturezas.some((x) => x.codigo.toLowerCase() === n.codigo.toLowerCase())) naturezas.push(n);
-    }
-    d.config = sanearAjustes({ ...d.config, naturezas });
-  });
-  avisar('ok', 'Naturezas comuns carregadas.');
-  await render();
-});
-
-const gravarNatureza = (codigoAntigo, nova) => atualizar((d) => {
-  const outras = (d.config.naturezas || []).filter((n) => n.codigo !== codigoAntigo);
-  if (nova && outras.some((n) => n.codigo.toLowerCase() === nova.codigo.toLowerCase())) {
-    throw new Error(`A natureza ${nova.codigo} já está cadastrada.`);
-  }
-  d.config.naturezas = nova
-    ? [...outras, nova].sort((a, b) => a.codigo.localeCompare(b.codigo, 'pt-BR'))
-    : outras;
-});
-
-function formNatureza() {
-  const form = h('form', {
-    className: 'card form-grid',
-    onsubmit: tentar(async (e) => {
-      e.preventDefault();
-      const fd = new FormData(form);
-      const nova = lerNatureza({ codigo: fd.get('codigo'), descricao: fd.get('descricao') });
-      await gravarNatureza(null, nova);
-      avisar('ok', `Natureza ${nova.codigo} adicionada.`);
-      await render();
-    }),
-  },
-  h('strong', {}, 'Adicionar natureza de despesa'),
-  h('div', { className: 'dupla' },
-    campo('Código *', h('input', { name: 'codigo', required: true, placeholder: 'ex.: 3.3.90.39' })),
-    campo('Descrição', h('input', { name: 'descricao' }))),
-  h('div', { className: 'card-acoes' }, h('button', { className: 'btn prim mini', type: 'submit' }, 'Adicionar')));
-  return form;
-}
-
 async function telaAjustes(db) {
   const unidade = (await sessao('sessaoSei'))?.unidade || '';
-  const { setores, naturezas = [], vigencia: v, extracao = { intervalo_ms: 1500, escopo_padrao: 'relevantes', abrir_pastas: true } } = CFG;
+  const { setores, vigencia: v, extracao = { intervalo_ms: 1500, escopo_padrao: 'relevantes', abrir_pastas: true } } = CFG;
 
   const formExtracao = h('form', {
     className: 'form-grid',
@@ -1219,11 +1214,37 @@ async function telaAjustes(db) {
   h('div', { className: 'card-acoes' }, h('button', { className: 'btn prim mini', type: 'submit' }, 'Salvar limites')));
   atualizarFormula();
 
+  const exportarSetores = () => {
+    if (setores.some((s) => s.email) && !confirm('O arquivo JSON de setores contém e-mails e não é criptografado. Exportar mesmo assim?')) return;
+    baixar(`acdc-setores-${todayISO()}.json`, JSON.stringify({ versao: 1, setores }, null, 2), 'application/json');
+  };
+
+  const importarSetores = escolherArquivo(256 * 1024, tentar(async (erro, dados) => {
+    if (erro) throw erro;
+    const brutos = Array.isArray(dados?.setores) ? dados.setores : Array.isArray(dados?.config?.setores) ? dados.config.setores : null;
+    if (!brutos) throw new Error('Arquivo JSON de setores inválido (esperada a lista "setores").');
+    const validados = sanearAjustes({ setores: brutos }).setores;
+    if (!validados.length) throw new Error('Nenhum setor válido encontrado no arquivo.');
+    if (!confirm(`Importar ${validados.length} setor(es)? Siglas já cadastradas serão mantidas.`)) return;
+    await atualizar((d) => {
+      const lista = [...d.config.setores];
+      for (const s of validados) {
+        if (!lista.some((x) => semAcento(x.sigla) === semAcento(s.sigla))) lista.push(s);
+      }
+      d.config = sanearAjustes({ ...d.config, setores: lista.sort((a, b) => a.sigla.localeCompare(b.sigla, 'pt-BR')) });
+    });
+    avisar('ok', `${validados.length} setor(es) processado(s) localmente.`);
+    await render();
+  }));
+
   return [
     secao('Leitura segura (somente no processo aberto)', formExtracao),
     secao('Setores',
+      h('p', { className: 'meta' }, 'Nenhum setor vem pré-carregado. Cadastre manualmente, use sua unidade do SEI ou importe um JSON local.'),
       h('div', { className: 'card-acoes' },
-        botao('Carregar setores padrão AGE/PE', carregarPadraoAge, 'mini')),
+        botao('Importar setores (.json)', () => importarSetores.click(), 'mini'),
+        botao('Exportar setores (.json)', exportarSetores, 'mini', { disabled: !setores.length }),
+        importarSetores),
       ...setores.map((s) => (s.sigla === setorEditado ? formSetor(s) : h('div', { className: 'card' },
         h('div', { className: 'card-topo' },
           h('strong', {}, s.sigla),
@@ -1240,18 +1261,6 @@ async function telaAjustes(db) {
             await render();
           }), 'mini perigo'))))),
       !setorEditado && formSetor(null, unidade)),
-    secao('Naturezas de despesa (1:N)',
-      h('div', { className: 'card-acoes' },
-        botao('Carregar naturezas comuns', carregarNaturezasPadrao, 'mini')),
-      ...naturezas.map((n) => h('div', { className: 'nat-chip' },
-        h('span', { className: 'nat-chip-txt' }, h('strong', {}, n.codigo), n.descricao ? ` — ${n.descricao}` : ''),
-        h('button', {
-          type: 'button',
-          className: 'nat-rem',
-          title: 'Remover',
-          onclick: tentar(async () => { await gravarNatureza(n.codigo, null); await render(); }),
-        }, '×'))),
-      formNatureza()),
     secao('Limites de vigência (RN01 / RN02)', limites),
   ];
 }
@@ -1260,6 +1269,7 @@ async function telaAjustes(db) {
 
 async function telaDados(db) {
   const hoje = todayISO();
+  const sei = await lerItem('sei');
   const planilhas = [{ nome: 'Inventário', arquivo: 'inventario', linhas: linhasInventario(db.contratos) }];
   const baixarBackup = () => baixar(`acdc-backup-${hoje}.json`, JSON.stringify(db, null, 2), 'application/json');
 
@@ -1272,9 +1282,22 @@ async function telaDados(db) {
     await render();
   }));
 
+  const desvincularSei = tentar(async () => {
+    if (!confirm('Desvincular o endereço do SEI reconhecido e limpar os dados temporários da sessão?')) return;
+    const abas = Array.isArray(await sessao('abasSei')) ? await sessao('abasSei') : [];
+    await navigator.locks.request('acdc-sei-host', async () => {
+      await gravarItem('sei', undefined);
+    });
+    for (const tabId of abas) chrome.tabs.sendMessage(tabId, { tipo: 'DESVINCULAR' }).catch(() => {});
+    await chrome.storage.session.clear();
+    avisar('ok', 'Endereço do SEI desvinculado. Recarregue o SEI quando quiser reconectar.');
+    await render();
+  });
+
   return [
-    secao('Exportar Inventário (24 campos)',
+    secao('Exportar Inventário (23 campos)',
       h('p', { className: 'meta' }, `${db.contratos.length} contrato(s)`),
+      h('div', { className: 'msg aviso' }, 'Arquivos .xlsx, .csv e .json exportados não são criptografados e podem conter dados pessoais (gestores, fiscais, prepostos, fornecedores PF e usuários SEI).'),
       h('div', { className: 'card-acoes' },
         botao('Baixar Excel (.xlsx)', () => baixar(`acdc-${hoje}.xlsx`, gerarXlsx(planilhas)), 'prim'),
         botao('Inventário (.csv)', () => baixar(`acdc-inventario-${hoje}.csv`, paraCSV(planilhas[0].linhas)), ''))),
@@ -1287,10 +1310,17 @@ async function telaDados(db) {
       h('div', { className: 'meta-pills' },
         pilula('100% Local (IndexedDB)', 'verde'),
         pilula('Zero servidor externo', 'azul'),
-        pilula('Zero gravação sem confirmação', 'verde'))),
+        pilula('Zero gravação sem confirmação', 'verde')),
+      h('ul', { className: 'lista meta' },
+        h('li', {}, 'IndexedDB (local, até você apagar): contratos, gestor, fiscal, preposto, fornecedor (PF/PJ), contatos, usuário SEI na trilha de auditoria, nomes de documentos SEI e setores. Trechos brutos de documentos não são salvos.'),
+        h('li', {}, 'Sessão em RAM (apagada ao fechar o navegador): usuário/unidade atuais do SEI e resumo da lista de processos.'),
+        h('li', {}, 'Saídas iniciadas por você: planilhas, backups, e-mails via mailto: e cópia para área de transferência.')),
+      h('p', { className: 'meta' }, `Endereço SEI reconhecido: ${sei?.host || 'Nenhum reconhecido'}`),
+      sei?.host && h('div', { className: 'card-acoes' },
+        botao('Desvincular endereço SEI', desvincularSei, 'mini'))),
     secao('Apagar dados',
       botao('Apagar todos os dados', tentar(async () => {
-        if (!confirm('Apagar TUDO: contratos, trilha de auditoria, setores, naturezas e endereço do SEI?\n\nNão há como desfazer.')) return;
+        if (!confirm('Apagar TUDO: contratos, trilha de auditoria, setores e endereço do SEI?\n\nNão há como desfazer.')) return;
         await apagarTudo();
         location.reload();
       }), 'perigo')),
@@ -1349,8 +1379,11 @@ async function mostrarSessao() {
     `Outro endereço parece ser um SEI: ${hostNovo}. Só aceite se for o da sua instituição.`,
     h('div', { className: 'card-acoes' },
       botao('Usar este endereço', tentar(async () => {
-        await chrome.storage.session.clear();
-        await gravarItem('sei', { host: hostNovo });
+        if (!hostSeiValido(hostNovo)) throw new Error('Endereço SEI inválido.');
+        await navigator.locks.request('acdc-sei-host', async () => {
+          await chrome.storage.session.clear();
+          await gravarItem('sei', { host: hostNovo });
+        });
         avisar('ok', 'Endereço trocado. Recarregue a página do SEI.');
         await render();
       })),

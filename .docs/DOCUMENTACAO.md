@@ -16,19 +16,16 @@ O AC/DC é uma extensão Manifest V3. Ela aproveita a sessão que o usuário já
 
 | Aba | Conteúdo |
 | --- | --- |
-| Alertas | Pendências por gravidade, com atalhos e e-mail pronto |
-| Novos | Processos ainda não abertos |
-| Inventário | Cadastro, filtros e histórico dos contratos |
-| Fila A | Novas contratações |
-| Fila B | Renovações |
-| Dados | Planilhas, backup e privacidade |
-| Ajustes | Setores e limites de vigência |
+| Alertas | Pendências por gravidade, processos não abertos no SEI, atalhos e e-mail pronto |
+| Inventário | Cadastro (23 campos), filtros, revisão linha por linha e histórico dos contratos |
+| Dados | Planilhas, backup, transparência LGPD, desvinculação do SEI e exclusão total |
+| Ajustes | Leitura segura, setores (manual, unidade do SEI e JSON local) e limites de vigência |
 
 ## Reconhecimento do SEI
 
 A extensão roda em endereços `https` que contêm `/sei/` e confirma, pelos elementos da página, que se trata do SEI. O primeiro endereço encontrado passa a ser o confiável. Se aparecer outro, ela o ignora e pergunta ao usuário no painel.
 
-Na tela de login do SEI, a extensão só mostra o botão que abre o painel. Ela não lê nada dessa tela.
+Na tela de login do SEI, a extensão só mostra o botão que abre o painel. Ela não lê nada dessa tela e não vincula nem registra o endereço do SEI antes do login.
 
 SEI servido sem `https` não é suportado.
 
@@ -40,7 +37,7 @@ Cada setor tem sigla, nome, termos, e-mail e a opção de receber todos os alert
 - sugerir o setor responsável ao extrair dados;
 - encontrar contratos na busca, inclusive por um termo do setor.
 
-A comparação ignora acentos e maiúsculas e só aceita palavras inteiras. Um colega pode receber os setores prontos importando um backup.
+A comparação ignora acentos e maiúsculas e só aceita palavras inteiras. Nenhum setor vem pré-carregado no código: o usuário cadastra manualmente, usa a unidade lida do próprio SEI ou importa/exporta um arquivo `setores.json` local.
 
 ## Processos novos
 
@@ -61,7 +58,7 @@ Os links do SEI valem só para a sessão atual. Por isso, os botões usam a pesq
 
 | Tela aberta | O que é procurado |
 | --- | --- |
-| Contrato ou aditivo (texto ou PDF) | Nº, modalidade, fornecedor, CNPJ, objeto, valor, natureza de despesa, datas, vigência e contatos |
+| Contrato ou aditivo (texto ou PDF) | Nº, modalidade, fornecedor, CNPJ, objeto, valor, datas, vigência e contatos |
 | Dados do processo | Especificação, interessados e CNPJ |
 | Andamentos | Data, hora, dia da semana e unidade de origem do último recebimento |
 | Certidão | Data de validade |
@@ -89,18 +86,18 @@ Cores: verde, mais de 90 dias; amarelo, de 30 a 90; vermelho, menos de 30 ou ven
 
 | Onde | O quê | Até quando |
 | --- | --- | --- |
-| IndexedDB (`acdc`) | Contratos, filas, setores, limites, endereço do SEI e código dos processos já vistos | Até o usuário apagar |
-| Memória da sessão (`chrome.storage.session`) | Lista de processos lida, usuário e unidade atuais e navegação em curso | Até fechar o navegador |
+| IndexedDB (`acdc`) | Contratos (sem trechos brutos de documentos), setores, limites, endereço do SEI e códigos de processos vistos (podados após 180 dias sem listagem) | Até o usuário apagar |
+| Memória da sessão (`chrome.storage.session`) | Lista resumida de processos lida, usuário e unidade atuais, abas SEI verificadas e navegação em curso | Até fechar o navegador |
 
-O botão **Apagar todos os dados** remove tudo, inclusive a trilha de auditoria e os setores.
+O botão **Excluir** no contrato permite eliminação individual (com confirmação dupla quando há trilha de auditoria, atendendo ao art. 18 da LGPD). O botão **Apagar todos os dados** remove tudo de uma vez, inclusive trilha de auditoria e setores.
 
-A trilha de auditoria registra mudanças de gestor, fiscal, valor e natureza de despesa. Ela não pode ser editada pelo painel, e um contrato com trilha só sai com "Apagar todos os dados". Por ficar no computador do usuário, ela não tem valor de prova: o registro oficial é o do SEI.
+A trilha de auditoria registra mudanças de gestor, fiscal e valor. Ela não pode ser editada pelo painel nem reescrita por importação de backup. Por ficar no computador do usuário, ela não tem valor de prova: o registro oficial é o do SEI.
 
 ## Privacidade e LGPD
 
 | Princípio (Lei nº 13.709/2018) | Como é atendido |
 | --- | --- |
-| Finalidade e necessidade (art. 6º, I e III) | Só guarda o que serve para controlar contratos. Documentos são lidos na memória e descartados |
+| Finalidade e necessidade (art. 6º, I e III) | Só guarda o que serve para controlar contratos. Documentos são lidos na memória, CPFs válidos são mascarados na revisão e trechos brutos não são salvos |
 | Transparência (art. 6º, VI) | A aba Dados explica o que é guardado |
 | Segurança (art. 6º, VII) | Dados isolados das páginas, sem envio externo |
 | Acesso, correção e portabilidade (art. 18) | Edição no painel, planilhas e backup |
