@@ -3,7 +3,7 @@
 // Repetitions are bounded because the text comes from a web page (no catastrophic backtracking).
 
 import { isValidCNPJ, formatCNPJ } from './cnpj.js';
-import { parseBR, diaSemana, formatBR } from './dates.js';
+import { addDays, calcTermino, diaSemana, formatBR, monthsBetween, parseBR } from './dates.js';
 
 export const LIMITE_TEXTO = 400_000;
 const DATA = String.raw`\d{1,2}\/\d{1,2}\/\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}º?\s+de\s+[a-zç]{4,9}\s+de\s+\d{4}`;
@@ -101,15 +101,6 @@ export function extrairObjeto(texto) {
   const t = norm(texto);
   const m = /(?:cl[aá]usula\s+primeira\s*[-–:]?\s*(?:do\s+)?objeto|do\s+objeto|objeto\s*:|especifica[çc][ãa]o\s*:)\s*[:\-–]?\s*(.{10,600}?)(?=\s*(?:cl[aá]usula\s+(?:segunda|2[ªaº°])|1\.\s*[-–]|valor\s+do\s+contrato|vig[eê]ncia|interessados?\s*:)|$)/i.exec(t);
   return m ? achado(m[1].trim(), t, m) : null;
-}
-
-const emails = (t) => [...new Set(t.match(/[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,5}/g) || [])];
-
-export function extrairContatos(texto) {
-  const t = norm(texto);
-  const fones = [...new Set(t.match(/\(\d{2}\)\s?9?\d{4}-\d{4}/g) || [])];
-  const todos = [...emails(t), ...fones].slice(0, 20);
-  return todos.length ? { valor: todos.join('; '), trecho: todos.join('; ') } : null;
 }
 
 // Certificates: "Validade: 27/01/2027", "Válida até 27/01/2027", "01/01/2027 a 30/01/2027".
@@ -212,6 +203,9 @@ export function extrairVigenciasEAditivos(texto, meta = {}) {
   const tipoPadrao = ['Termo Aditivo', 'Prorrogação', 'Apostilamento', 'Contrato Inicial'].includes(baseTipo)
     ? baseTipo
     : 'Vigência';
+  const ehDocContratual = ['Termo Aditivo', 'Prorrogação', 'Apostilamento', 'Contrato Inicial'].includes(baseTipo);
+  const valorDoc = ehDocContratual ? (extrairValor(t)?.valor ?? '') : '';
+  const dataAssDoc = extrairDataAssinatura(t)?.valor || '';
 
   const padroes = [
     {
@@ -231,11 +225,20 @@ export function extrairVigenciasEAditivos(texto, meta = {}) {
   const adicionar = (item, idx, len) => {
     const tr = trecho(t, idx, len);
     const ta = item.ta || extrairTaProximo(tr, meta.nome_doc);
-    const meses = item.meses || extrairMesesProximo(tr) || '';
-    const valor = item.valor !== '' && item.valor != null ? item.valor : extrairValorProximo(tr);
-    const chave = `${item.inicio || ''}|${item.termino || ''}|${meses}|${ta}`;
+    let inicio = item.inicio || '';
+    let termino = item.termino || '';
+    let meses = item.meses || extrairMesesProximo(tr) || '';
+    if (inicio && !termino && meses) termino = calcTermino(inicio, Number(meses));
+    if (inicio && termino && !meses && termino > inicio) {
+      meses = Math.max(1, monthsBetween(inicio, addDays(termino, 1)));
+    }
+    const valorProximo = extrairValorProximo(tr);
+    const valor = item.valor !== '' && item.valor != null
+      ? item.valor
+      : (valorProximo !== '' ? valorProximo : valorDoc);
+    const chave = `${inicio}|${termino}|${meses}|${ta}`;
     if (vistos.has(chave)) return;
-    if (!item.inicio && !item.termino && !meses) return;
+    if (!inicio && !termino && !meses) return;
     vistos.add(chave);
     const tipo = /prorroga|adit|renova/i.test(tr) && tipoPadrao === 'Vigência'
       ? (ta ? 'Termo Aditivo' : 'Prorrogação')
@@ -243,11 +246,11 @@ export function extrairVigenciasEAditivos(texto, meta = {}) {
     achados.push({
       tipo,
       ta,
-      inicio: item.inicio || '',
-      termino: item.termino || '',
+      inicio,
+      termino,
       meses: meses === '' ? '' : Number(meses),
       valor,
-      data_assinatura: item.data_assinatura || '',
+      data_assinatura: item.data_assinatura || dataAssDoc,
       numero_sei: String(meta.numero_sei || ''),
       nome_doc: String(meta.nome_doc || ''),
       pagina: meta.pagina || null,
@@ -336,7 +339,6 @@ export function extrairCamposContrato(texto) {
       termino_vigencia: periodo?.termino,
       gestor: extrairGestor(texto),
       fiscal: extrairFiscal(texto),
-      contatos: extrairContatos(texto),
       ultimo_recebimento_sei: extrairRecebimento(texto),
     }).filter(([, resultado]) => resultado),
   );

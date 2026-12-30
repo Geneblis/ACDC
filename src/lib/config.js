@@ -19,7 +19,7 @@ export const CFG = {
     'Adesão a Ata',
     'Outra',
   ],
-  alertas: { ordinaria: [90, 30, 3], ultimo_ciclo: [90, 60, 3] },
+  alertas: { ordinaria: [90, 60, 30, 3], ultimo_ciclo: [90, 60, 30, 3] },
   normas: {
     RN01: 'A vigência total não pode ultrapassar o limite configurado, contado da data de celebração (conforme a legislação aplicável à instituição).',
     RN04: 'Último ciclo: a renovação ordinária está bloqueada.',

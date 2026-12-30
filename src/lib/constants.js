@@ -17,9 +17,7 @@ export const tiposVigencia = () => [
 // Fields whose changes go to the append-only audit log.
 export const CAMPOS_AUDITADOS = ['gestor', 'fiscal', 'valor'];
 
-export const PAPEIS_CONTATO = [['gestor', 'Gestor'], ['fiscal', 'Fiscal'], ['preposto', 'Preposto']];
-
-// The 23 inventory fields (order = export order).
+// The 22 inventory fields (order = export order).
 export const CAMPOS_INVENTARIO = [
   { key: 'sei', label: 'N° PROCESSO SEI', secao: 'Identificação', obrigatorio: true },
   { key: 'numero_processo', label: 'N° PROCESSO INTERNO', secao: 'Identificação', obrigatorio: true },
@@ -43,7 +41,6 @@ export const CAMPOS_INVENTARIO = [
   { key: 'fiscal', label: 'FISCAL', secao: 'Governança', obrigatorio: true, auditado: true },
   { key: 'doc_designacao', label: 'NÚMERO DOC. SOLICITAÇÃO (GESTOR/FISCAL)', secao: 'Governança' },
   { key: 'data_publicacao', label: 'DATA DA PUBLICAÇÃO', secao: 'Publicidade' },
-  { key: 'contatos', label: 'CONTATOS', secao: 'Governança', obrigatorio: true },
 ];
 
 export const rotulo = (key) => CAMPOS_INVENTARIO.find((f) => f.key === key)?.label || key;

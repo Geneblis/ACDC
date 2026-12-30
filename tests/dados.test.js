@@ -14,9 +14,9 @@ test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
     versao: 1,
     contratos: [{
       id: 'a', numero_processo_xyz: 'P-9', valor: 10,
-      contatos: 'a@b.com', objeto_aditado: 'TA 1', log_auditoria: [log('valor')],
+      objeto_aditado: 'TA 1', log_auditoria: [log('valor')],
       documentos_sei: [{ id: '1', numero_sei: '7012345', nome: 'Contrato (7012345)', campos: ['valor'] }],
-      ciclos: [{ ciclo: 1, inicio: '2026-01-01', termino: '2026-12-31', meses: 12, ta: '1º TA', doc: '7012345' }],
+      ciclos: [{ ciclo: 1, inicio: '2026-01-01', termino: '2026-12-31', meses: 12, ta: '1º TA', doc: '7012345', valor: 1500, tipo: 'Termo Aditivo' }],
       origens_sei: { valor: { numero_sei: '7012345', nome: 'Contrato', trecho: 'R$ 10' } },
       campos_editados: ['valor'],
     }],
@@ -25,11 +25,12 @@ test('version 1/2 backups migrate cleanly and drop deprecated queues', () => {
   });
   const c = db.contratos[0];
   assert.equal(c.numero_processo, 'P-9');
-  assert.equal(c.contatos.outros, 'a@b.com');
   assert.equal(c.objeto_aditado[0].resumo, 'TA 1');
   assert.equal(c.log_auditoria.length, 1);
   assert.equal(c.documentos_sei[0].numero_sei, '7012345');
   assert.equal(c.ciclos[0].doc, '7012345');
+  assert.equal(c.ciclos[0].valor, 1500);
+  assert.equal(c.ciclos[0].tipo, 'Termo Aditivo');
   assert.equal(c.origens_sei.valor.numero_sei, '7012345');
   assert.equal('trecho' in c.origens_sei.valor, false);
   assert.deepEqual(c.campos_editados, ['valor']);
@@ -63,9 +64,9 @@ test('audit log and sectors survive edits and imports', () => {
   assert.throws(() => garantirLogImutavel(atual, dbVazio()), /trilha de auditoria/);
 });
 
-test('23 columns, no formula injection, decimal comma', () => {
+test('22 columns, no formula injection, decimal comma', () => {
   const linhas = linhasInventario([novoContrato({ numero_contrato: '1/2026', valor: 1234.5, data_celebracao: '2026-01-10' })]);
-  assert.deepEqual(linhas.map((l) => l.length), [23, 23]);
+  assert.deepEqual(linhas.map((l) => l.length), [22, 22]);
   assert.equal(csvEscape('=HYPERLINK("x")'), '"\'=HYPERLINK(""x"")"');
   assert.equal(csvEscape(' =1+1'), "' =1+1");
   assert.equal(csvEscape(1234.5), '1234,5');
@@ -79,11 +80,13 @@ test('xlsx is a well-formed zip', async () => {
 });
 
 test('recipients and encoded subject', () => {
-  const c = novoContrato({ numero_contrato: '1/2026', contatos: { gestor: { email: 'g@x.gov.br' }, outros: 'preposto@y.com?bcc=z' } });
+  aplicarAjustes({ setores: [{ sigla: 'CONTRATOS', email: 'c@x.gov.br', termos: [], avisos: true }] });
+  const c = novoContrato({ numero_contrato: '1/2026', setor_responsavel: 'CONTRATOS' });
   const m = montarEmail({ tipo: 'D-30', dias: 20 }, c);
-  assert.deepEqual(m.para, ['g@x.gov.br', 'preposto@y.com']);
+  assert.deepEqual(m.para, ['c@x.gov.br']);
   assert.match(m.corpo, /vence em 20 dia/);
-  assert.match(mailtoUrl(m), /^mailto:g%40x\.gov\.br,preposto%40y\.com\?subject=Alerta%20D-30/);
+  assert.match(mailtoUrl(m), /^mailto:c%40x\.gov\.br\?subject=Alerta%20D-30/);
+  aplicarAjustes();
 });
 
 test('new processes: baseline, red ones and dismissal', () => {

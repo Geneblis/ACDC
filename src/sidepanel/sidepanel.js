@@ -10,14 +10,15 @@ import {
   CFG, lerSetor, sanearAjustes, hostSeiValido,
 } from '../lib/config.js';
 import {
-  STATUS, CAMPOS_INVENTARIO, PAPEIS_CONTATO, tiposVigencia, rotulo,
+  STATUS, CAMPOS_INVENTARIO, tiposVigencia, rotulo,
 } from '../lib/constants.js';
 import {
-  calcAlerta, listarPendencias, avaliarRenovacao, cicloAtual, vigenciaAcumulada,
+  calcAlerta, listarPendencias, avaliarRenovacao, cicloAtual, vigenciaAcumulada, terminoEfetivo,
 } from '../lib/rulesEngine.js';
 import {
   novoContrato, validarContrato, salvarContrato, aplicarAditivo, camposFaltantes,
-  aplicarRevisaoConfirmada, tratarDocumento, textoAditados, textoContatos,
+  aplicarRevisaoConfirmada, tratarDocumento, textoAditados,
+  classificarVigenciaItem, ordenarCiclos, escolherVigenciaAtual,
 } from '../lib/contratos.js';
 import {
   linhasInventario, paraCSV, baixar, montarEmail, mailtoUrl,
@@ -201,7 +202,7 @@ function adicionarCandidatoCampo(rev, cand, contratoAlvo) {
     ...cand,
     id: `${cand.key}-${rev.campos.length}`,
     // Scalar fields auto-check only the first distinct candidate if not previously manually edited.
-    selecionado: (cand.key === 'contatos' || primeiroDesseCampo) && !editadoManual,
+    selecionado: primeiroDesseCampo && !editadoManual,
   });
 }
 
@@ -313,10 +314,9 @@ async function processarRespostaDocumento(rev, resp, contratoAlvo) {
 
 function sugerirVigenciaAtual(rev) {
   if (!rev.prorrogacoes.length) return;
+  rev.prorrogacoes = ordenarCiclos(rev.prorrogacoes);
   if (rev.prorrogacoes.some((p) => p.usarComoAtual)) return;
-  // Pick the entry with the latest end date (if any), else the last found amendment.
-  const comTermino = rev.prorrogacoes.filter((p) => p.termino).sort((a, b) => b.termino.localeCompare(a.termino));
-  const escolhido = comTermino[0] || rev.prorrogacoes.at(-1);
+  const escolhido = escolherVigenciaAtual(rev.prorrogacoes);
   if (escolhido) escolhido.usarComoAtual = true;
 }
 
@@ -443,7 +443,6 @@ async function cardProcessoAberto() {
 const DATAS = ['data_celebracao', 'inicio_vigencia', 'termino_vigencia', 'data_publicacao'];
 const fmtValorRevisao = (k, v) => {
   if (k === 'ultimo_recebimento_sei') return textoRecebimento(v);
-  if (k === 'contatos') return typeof v === 'string' ? v : textoContatos(v, '; ');
   if (k === 'valor' && v !== '') return fmtBRL(v);
   return DATAS.includes(k) ? formatBR(v) : String(v ?? '');
 };
@@ -513,36 +512,55 @@ function telaRevisao(db) {
           attrs: { 'aria-label': `Categoria: ${d.nome}` },
         }, null)))));
 
-  const blocoProrrogacoes = secao(`3. Vigências, Prorrogações e Aditivos (${r.prorrogacoes.length})`,
-    !r.prorrogacoes.length && h('p', { className: 'meta' }, 'Nenhuma vigência ou aditivo detectado automaticamente.'),
-    ...r.prorrogacoes.map((p) => h('div', { className: `rev-row${p.usarComoAtual ? ' rev-atual' : ''}` },
-      h('div', { className: 'rev-topo' },
-        h('label', { className: 'check-inline' },
-          h('input', { type: 'checkbox', checked: p.selecionado, onchange: (e) => { p.selecionado = e.target.checked; } }),
-          pilula(p.tipo || 'Vigência', /aditivo|prorroga/i.test(p.tipo) ? 'roxo' : 'azul'),
-          p.ta && h('strong', {}, p.ta)),
-        h('label', { className: 'check-inline meta' },
-          h('input', {
-            type: 'radio',
-            name: 'vigencia_atual',
-            checked: p.usarComoAtual,
-            onchange: () => {
-              r.prorrogacoes.forEach((x) => { x.usarComoAtual = x.id === p.id; });
-              p.selecionado = true;
-              render();
-            },
-          }),
-          'Vigente atual')),
-      h('div', { className: 'dupla' },
-        campo('TA / Ciclo', h('input', { type: 'text', value: p.ta || '', onchange: (e) => { p.ta = e.target.value.trim(); } })),
-        campo('Meses', h('input', { type: 'number', value: p.meses ?? '', onchange: (e) => { p.meses = e.target.value; } })),
-        campo('Início', h('input', { type: 'date', value: p.inicio || '', onchange: (e) => { p.inicio = e.target.value; } })),
-        campo('Término', h('input', { type: 'date', value: p.termino || '', onchange: (e) => { p.termino = e.target.value; } }))),
-      h('div', { className: 'meta-pills' },
-        p.numero_sei && pillSei(p.numero_sei, p.nome_doc),
-        p.pagina && pilula(`pág. ${p.pagina}`, 'neutro'),
-        p.valor !== '' && p.valor != null && pilula(fmtBRL(p.valor), 'neutro')),
-      p.trecho && h('q', { className: 'rev-trecho' }, p.trecho))));
+  const hojeRev = todayISO();
+  const prorrOrdenadas = ordenarCiclos(r.prorrogacoes);
+  const escolhida = prorrOrdenadas.find((p) => p.selecionado && p.usarComoAtual) || escolherVigenciaAtual(prorrOrdenadas.filter((p) => p.selecionado), hojeRev);
+  const rotuloSituacao = (sit) => ({
+    vigente: ['Vigente', 'verde'],
+    nova: ['Nova / Futura', 'azul'],
+    anterior: ['Anterior / Vencida', 'vermelho'],
+    sem_data: ['Sem data', 'neutro'],
+  }[sit] || ['Sem data', 'neutro']);
+
+  const blocoProrrogacoes = secao(`3. Histórico de Termos Aditivos, Vigências e Valores (${prorrOrdenadas.length})`,
+    !prorrOrdenadas.length && h('p', { className: 'meta' }, 'Nenhuma vigência ou aditivo detectado automaticamente.'),
+    escolhida?.termino && h('div', { className: 'msg ok' },
+      `Vencimento definido automaticamente: ${formatBR(escolhida.termino)}${escolhida.ta ? ` · ${escolhida.ta}` : ''}${escolhida.valor !== '' && escolhida.valor != null ? ` · ${fmtBRL(escolhida.valor)}` : ''}`),
+    ...prorrOrdenadas.map((p) => {
+      const { situacao } = classificarVigenciaItem(p, hojeRev);
+      const [sitTxt, sitCor] = rotuloSituacao(situacao);
+      return h('div', { className: `rev-row${p.usarComoAtual ? ' rev-atual' : ''}` },
+        h('div', { className: 'rev-topo' },
+          h('label', { className: 'check-inline' },
+            h('input', { type: 'checkbox', checked: p.selecionado, onchange: (e) => { p.selecionado = e.target.checked; render(); } }),
+            pilula(p.tipo || 'Vigência', /aditivo|prorroga/i.test(p.tipo) ? 'roxo' : 'azul'),
+            pilula(sitTxt, sitCor),
+            p.ta && h('strong', {}, p.ta)),
+          h('label', { className: 'check-inline meta' },
+            h('input', {
+              type: 'radio',
+              name: 'vigencia_atual',
+              checked: p.usarComoAtual,
+              onchange: () => {
+                r.prorrogacoes.forEach((x) => { x.usarComoAtual = x.id === p.id; });
+                p.selecionado = true;
+                render();
+              },
+            }),
+            'Vencimento atual')),
+        h('div', { className: 'dupla' },
+          campo('TA / Ciclo', h('input', { type: 'text', value: p.ta || '', oninput: (e) => { p.ta = e.target.value.trim(); }, onchange: (e) => { p.ta = e.target.value.trim(); } })),
+          campo('Meses', h('input', { type: 'number', value: p.meses ?? '', oninput: (e) => { p.meses = e.target.value; }, onchange: (e) => { p.meses = e.target.value; } })),
+          campo('Início', h('input', { type: 'date', value: p.inicio || '', oninput: (e) => { p.inicio = e.target.value; }, onchange: (e) => { p.inicio = e.target.value; } })),
+          campo('Término', h('input', { type: 'date', value: p.termino || '', oninput: (e) => { p.termino = e.target.value; }, onchange: (e) => { p.termino = e.target.value; } })),
+          campo('Valor (R$)', h('input', { type: 'number', step: '0.01', min: 0, value: p.valor ?? '', oninput: (e) => { p.valor = e.target.value; }, onchange: (e) => { p.valor = e.target.value; } }))),
+        h('div', { className: 'meta-pills' },
+          p.numero_sei && pillSei(p.numero_sei, p.nome_doc),
+          p.pagina && pilula(`pág. ${p.pagina}`, 'neutro'),
+          p.data_assinatura && pilula(`Assinado: ${formatBR(p.data_assinatura)}`, 'neutro'),
+          p.valor !== '' && p.valor != null && pilula(fmtBRL(p.valor), 'neutro')),
+        p.trecho && h('q', { className: 'rev-trecho' }, p.trecho));
+    }));
 
   const blocoCampos = secao(`4. Campos do Inventário (${r.campos.length})`,
     !r.campos.length && h('p', { className: 'meta' }, 'Nenhum campo encontrado.'),
@@ -567,7 +585,7 @@ function telaRevisao(db) {
               checked: item.selecionado,
               onchange: (e) => {
                 item.selecionado = e.target.checked;
-                if (e.target.checked && item.key !== 'contatos') {
+                if (e.target.checked) {
                   r.campos.forEach((other) => { if (other.key === item.key && other.id !== item.id) other.selecionado = false; });
                   render();
                 }
@@ -759,6 +777,8 @@ function cartaoContrato(c) {
   const barraCor = semRenovacao ? 'roxo' : acum >= limite * 0.8 ? 'amarelo' : 'azul';
   const prazoTxt = al.dias == null ? '' : al.dias < 0 ? `${-al.dias}d vencido` : `${al.dias}d`;
   const docsCount = (c.documentos_sei || []).length;
+  const termEf = terminoEfetivo(c);
+  const usaAditivo = Boolean(termEf && c.termino_vigencia && termEf !== c.termino_vigencia);
 
   return h('div', { className: `card sem-${al.semaforo}` },
     h('div', { className: 'card-topo' },
@@ -774,8 +794,9 @@ function cartaoContrato(c) {
       c.setor_responsavel && pilula(c.setor_responsavel, 'azul'),
       c.valor !== '' && c.valor != null && pilula(fmtBRL(c.valor), 'neutro'),
       docsCount > 0 && pilula(`${docsCount} doc(s) SEI`, 'neutro'),
-      c.termino_vigencia && h('span', { className: 'meta' }, `Término: ${formatBR(c.termino_vigencia)}${prazoTxt ? ` (${prazoTxt})` : ''}`)),
-    c.data_celebracao && c.termino_vigencia && barraProgresso(
+      (c.ciclos || []).length > 1 && pilula(`${c.ciclos.length} vigência(s) / TA`, 'roxo'),
+      termEf && h('span', { className: 'meta' }, `${usaAditivo ? 'Término (aditivo)' : 'Término'}: ${formatBR(termEf)}${prazoTxt ? ` (${prazoTxt})` : ''}`)),
+    c.data_celebracao && termEf && barraProgresso(
       Math.min(acum, limite),
       limite,
       barraCor,
@@ -861,8 +882,6 @@ function lerFormulario(form) {
   for (const { key } of CAMPOS_INVENTARIO) if (!['alerta', 'objeto_aditado'].includes(key)) dados[key] = v(key);
   for (const k of ['valor', 'vigencia_meses']) if (dados[k] !== '') dados[k] = Number(dados[k]);
   if (isValidCNPJ(dados.cnpj)) dados.cnpj = formatCNPJ(dados.cnpj);
-  dados.contatos = { outros: v('contato_outros') };
-  for (const [p] of PAPEIS_CONTATO) dados.contatos[p] = { email: v(`contato_${p}_email`), telefone: v(`contato_${p}_telefone`) };
   return dados;
 }
 
@@ -924,11 +943,12 @@ function telaContrato(db) {
     const limite = CFG.vigencia.limite_meses;
     const ciclo = cicloAtual(temp);
     const cor = acum > limite ? 'vermelho' : av.regra === 'RN04' || av.regra === 'RN01' ? 'roxo' : acum >= limite * 0.8 ? 'amarelo' : 'verde';
-    medidorVigencia.replaceChildren(...[
+      const termPrev = terminoEfetivo(temp);
+      medidorVigencia.replaceChildren(...[
       h('div', { className: 'card-topo' },
         h('strong', {}, `Ciclo ${ciclo}/${CFG.vigencia.max_aditivos} · ${acum}/${limite}m`),
         a.codigo && h('span', { className: `badge ${a.semaforo}` }, a.codigo)),
-      temp.termino_vigencia && h('div', { className: 'meta' }, `Término previsto: ${formatBR(temp.termino_vigencia)}`),
+      termPrev && h('div', { className: 'meta' }, `Término efetivo: ${formatBR(termPrev)}`),
       barraProgresso(Math.min(acum, limite), limite, cor),
       acum > limite && h('div', { className: 'msg erro' }, `${av.motivo || 'Acima do limite.'}`),
     ].filter(Boolean));
@@ -985,13 +1005,6 @@ function telaContrato(db) {
         form.append(h('div', { className: 'campo-readonly' },
           h('span', { className: 'campo-rotulo' }, rotulo(f.key)),
           h('p', { className: 'meta' }, textoAditados(c.objeto_aditado, ' | ') || 'Nenhum registro')));
-      } else if (f.key === 'contatos') {
-        form.append(h('div', { className: 'campo-grupo' },
-          h('span', { className: 'campo-rotulo' }, `${rotulo(f.key)} *`, extrasCampo(f)),
-          ...PAPEIS_CONTATO.map(([p, nome]) => h('div', { className: 'dupla' },
-            campo(`E-mail (${nome})`, h('input', { type: 'email', name: `contato_${p}_email`, value: c.contatos?.[p]?.email || '' })),
-            campo(`Telefone (${nome})`, h('input', { type: 'tel', name: `contato_${p}_telefone`, value: c.contatos?.[p]?.telefone || '' })))),
-          campo('Outros contatos', h('input', { name: 'contato_outros', value: c.contatos?.outros || '' }))));
       } else if (f.key === 'sei' || f.key === 'doc_designacao') {
         const inp = controle(f.key);
         const btn = botao('Abrir no SEI', () => (f.key === 'sei' ? irPara('processo', inp.value.trim()) : abrirDocumento(inp.value.trim())), 'mini');
@@ -1034,22 +1047,9 @@ function blocoHistorico(c) {
   const mudanca = (k) => (x) => `${formatBR(x.em)}: ${fmtValorRevisao(k, x.de)} → ${fmtValorRevisao(k, x.para)}${x.motivo ? ` (${x.motivo})` : ''}${x.doc_sei ? ` · N° SEI ${x.doc_sei}` : ''}`;
 
   const formAditivo = (() => {
-    const previa = h('div');
-    const atualizarPrevia = (mesesVal) => {
-      const m = Number(mesesVal) || CFG.vigencia.ciclo_meses;
-      const av = avaliarRenovacao(c, m);
-      if (!av.ok) {
-        previa.replaceChildren(h('div', { className: 'msg erro' }, `${av.regra || 'Bloqueado'}: ${av.motivo}`));
-        return;
-      }
-      const p = av.projecao;
-      previa.replaceChildren(h('div', { className: 'msg ok' }, `${p.ciclo}º Aditivo · ${formatBR(p.inicio)} a ${formatBR(p.termino)} · ${p.acumulada}/${CFG.vigencia.limite_meses}m`));
-    };
     const mesesInp = h('input', {
       name: 'meses', type: 'number', min: 1, max: 600, value: CFG.vigencia.ciclo_meses, required: true,
-      oninput: (e) => atualizarPrevia(e.target.value), onchange: (e) => atualizarPrevia(e.target.value),
     });
-    atualizarPrevia(CFG.vigencia.ciclo_meses);
     const f = h('form', {
       className: 'form-grid',
       onsubmit: tentar(async (e) => {
@@ -1064,7 +1064,6 @@ function blocoHistorico(c) {
         await render();
       }),
     },
-    previa,
     h('div', { className: 'dupla' },
       campo('Nº do TA', h('input', { name: 'numero', required: true, placeholder: 'Ex.: 01/2027' })),
       campo('Data de assinatura', h('input', { name: 'data', type: 'date', required: true })),
@@ -1102,11 +1101,55 @@ function blocoHistorico(c) {
     secao('Alterações de objeto',
       h('ul', { className: 'lista' }, ...(c.objeto_aditado || []).map((a) => h('li', {}, textoAditados([a]), ' ', a.doc && pillSei(a.doc, a.resumo)))),
       h('details', {}, h('summary', { className: 'resumo-click' }, 'Registrar alteração de objeto'), formTa)),
-    c.ciclos?.length > 0 && secao('Ciclos de vigência',
-      h('div', { className: 'ciclo-pills' }, ...c.ciclos.map((x) => h('div', { className: 'ciclo-item' },
-        pilula(`Ciclo ${x.ciclo}`, x.ciclo >= CFG.vigencia.max_aditivos ? 'roxo' : 'azul'),
-        h('span', {}, `${formatBR(x.inicio)} a ${formatBR(x.termino)} (${x.meses || '?'}m)${x.ta ? ` · ${x.ta}` : ''}`),
-        x.doc && pillSei(x.doc, x.ta || 'Documento'))))),
+    c.ciclos?.length > 0 && secao('Histórico de Termos Aditivos e Vigências',
+      h('div', { className: 'ciclo-pills' }, ...(() => {
+        const hojeHist = todayISO();
+        const ordenados = ordenarCiclos(c.ciclos);
+        const mapaSit = {
+          vigente: ['Vigente', 'verde'],
+          nova: ['Nova / Futura', 'azul'],
+          anterior: ['Anterior / Vencida', 'vermelho'],
+          sem_data: ['Sem data', 'neutro'],
+        };
+        return ordenados.map((x, idx) => {
+          const { situacao, ehAtual } = classificarVigenciaItem(x, hojeHist, c.termino_vigencia);
+          const [sitTxt, sitCor] = mapaSit[situacao] || mapaSit.sem_data;
+          const prev = idx > 0 ? ordenados[idx - 1] : null;
+          const temValor = x.valor !== '' && x.valor != null && Number.isFinite(Number(x.valor));
+          const temPrevValor = prev && prev.valor !== '' && prev.valor != null && Number.isFinite(Number(prev.valor));
+          const delta = temValor && temPrevValor ? Number(x.valor) - Number(prev.valor) : null;
+          const titulo = x.ta || x.tipo || (x.ciclo === 0 ? 'Contrato Inicial' : `${x.ciclo}º Aditivo`);
+          return h('div', { className: `card${ehAtual ? ' rev-atual' : ''}` },
+            h('div', { className: 'card-topo' },
+              h('strong', {}, titulo),
+              h('div', { className: 'topo-badges' },
+                pilula(sitTxt, sitCor),
+                ehAtual && pilula('Vencimento atual', 'roxo'))),
+            h('div', { className: 'meta' },
+              `${x.inicio ? formatBR(x.inicio) : '?'} a ${x.termino ? formatBR(x.termino) : '?'}${x.meses ? ` (${x.meses}m)` : ''}${x.data_assinatura ? ` · Assinado ${formatBR(x.data_assinatura)}` : ''}`),
+            h('div', { className: 'meta-pills' },
+              temValor && pilula(fmtBRL(x.valor), 'neutro'),
+              delta !== null && delta !== 0 && pilula(`${delta > 0 ? '+' : ''}${fmtBRL(delta)} vs anterior`, delta > 0 ? 'amarelo' : 'verde'),
+              x.doc && pillSei(x.doc, x.nome_doc || x.ta || 'Termo Aditivo')),
+            x.termino && !ehAtual && h('div', { className: 'card-acoes' },
+              botao('Usar como vencimento atual', tentar(async () => {
+                const novoDados = {
+                  id: c.id,
+                  termino_vigencia: x.termino,
+                  ...(x.inicio ? { inicio_vigencia: x.inicio } : {}),
+                  ...(x.meses ? { vigencia_meses: Number(x.meses) } : {}),
+                  ...(temValor ? { valor: Number(x.valor) } : {}),
+                };
+                const numAd = Number(/^(\d+)/.exec(x.ta || '')?.[1] || x.ciclo || 0);
+                if (numAd > 0 && numAd <= CFG.vigencia.max_aditivos) novoDados.tipo_vigencia = tiposVigencia()[numAd];
+                else if (/inicial/i.test(x.tipo || '')) novoDados.tipo_vigencia = tiposVigencia()[0];
+                const ctx = { manual: true, usuario: await usuarioSei(), doc: x.doc || '', motivo: `Vigência selecionada do histórico (${titulo})` };
+                await atualizar((d) => salvarContrato(d, novoDados, ctx));
+                avisar('ok', `Vencimento atualizado para ${formatBR(x.termino)}.`);
+                await render();
+              }), 'mini')));
+        });
+      })())),
     itens('Histórico de valor', (c.historico_valor || []).map(mudanca('valor'))),
     itens('Histórico de CNPJ', (c.historico_cnpj || []).map(mudanca('cnpj'))),
     c.log_auditoria.length > 0 && secao('Trilha de auditoria (imutável)',
@@ -1295,9 +1338,9 @@ async function telaDados(db) {
   });
 
   return [
-    secao('Exportar Inventário (23 campos)',
+    secao('Exportar Inventário (22 campos)',
       h('p', { className: 'meta' }, `${db.contratos.length} contrato(s)`),
-      h('div', { className: 'msg aviso' }, 'Arquivos .xlsx, .csv e .json exportados não são criptografados e podem conter dados pessoais (gestores, fiscais, prepostos, fornecedores PF e usuários SEI).'),
+      h('div', { className: 'msg aviso' }, 'Arquivos .xlsx, .csv e .json exportados não são criptografados e podem conter dados pessoais (gestores, fiscais, fornecedores PF e usuários SEI).'),
       h('div', { className: 'card-acoes' },
         botao('Baixar Excel (.xlsx)', () => baixar(`acdc-${hoje}.xlsx`, gerarXlsx(planilhas)), 'prim'),
         botao('Inventário (.csv)', () => baixar(`acdc-inventario-${hoje}.csv`, paraCSV(planilhas[0].linhas)), ''))),
@@ -1312,7 +1355,7 @@ async function telaDados(db) {
         pilula('Zero servidor externo', 'azul'),
         pilula('Zero gravação sem confirmação', 'verde')),
       h('ul', { className: 'lista meta' },
-        h('li', {}, 'IndexedDB (local, até você apagar): contratos, gestor, fiscal, preposto, fornecedor (PF/PJ), contatos, usuário SEI na trilha de auditoria, nomes de documentos SEI e setores. Trechos brutos de documentos não são salvos.'),
+        h('li', {}, 'IndexedDB (local, até você apagar): contratos, gestor, fiscal, fornecedor (PF/PJ), usuário SEI na trilha de auditoria, nomes de documentos SEI e setores. Trechos brutos de documentos não são salvos.'),
         h('li', {}, 'Sessão em RAM (apagada ao fechar o navegador): usuário/unidade atuais do SEI e resumo da lista de processos.'),
         h('li', {}, 'Saídas iniciadas por você: planilhas, backups, e-mails via mailto: e cópia para área de transferência.')),
       h('p', { className: 'meta' }, `Endereço SEI reconhecido: ${sei?.host || 'Nenhum reconhecido'}`),

@@ -6,6 +6,7 @@ import {
 import {
   novoContrato, aplicarAditivo, salvarContrato, validarContrato, mesclarExtracaoNoContrato,
   aplicarRevisaoConfirmada, registrarArvore, tratarDocumento,
+  classificarVigenciaItem, ordenarCiclos, escolherVigenciaAtual,
 } from '../src/lib/contratos.js';
 
 test('aplicarRevisaoConfirmada groups multiple renewals into ONE contract and respects manual choices', () => {
@@ -30,8 +31,14 @@ test('aplicarRevisaoConfirmada groups multiple renewals into ONE contract and re
   assert.equal(final.valor, 2500);
   assert.equal(final.tipo_vigencia, '2º Aditivo');
   assert.equal(final.ciclos.length, 2);
+  assert.equal(final.ciclos[1].valor, 2500);
   assert.equal(final.documentos_sei.length, 3);
   assert.equal('trecho' in final.origens_sei.fornecedor, false);
+  assert.equal(classificarVigenciaItem({ inicio: '2024-01-01', termino: '2024-12-31' }, '2026-06-01').situacao, 'anterior');
+  assert.equal(classificarVigenciaItem({ inicio: '2026-01-01', termino: '2026-12-31' }, '2026-06-01').situacao, 'vigente');
+  assert.equal(classificarVigenciaItem({ inicio: '2027-01-01', termino: '2027-12-31' }, '2026-06-01').situacao, 'nova');
+  assert.equal(ordenarCiclos([{ termino: '2027-12-31' }, { termino: '2025-12-31' }])[0].termino, '2025-12-31');
+  assert.equal(escolherVigenciaAtual([{ termino: '2025-12-31' }, { termino: '2027-12-31' }], '2026-06-01').termino, '2027-12-31');
 });
 import { addDays } from '../src/lib/dates.js';
 
@@ -60,14 +67,21 @@ test('RN01: an edit cannot push a contract past the limit, an old one can be reg
   assert.equal(validarContrato({ ...c, id: 'outro', numero_contrato: '2/2026', termino_vigencia: '2026-12-31' }, [c]).erros.length, 0);
 });
 
-test('RN03/RN04: alert milestones', () => {
-  const codigos = (x) => [91, 90, 30, 3, 0, -1].map((d) => calcAlerta(venceEm(d, x), HOJE).codigo);
-  assert.deepEqual(codigos(), ['OK', 'D-90', 'D-30', 'D-3', 'D-3', 'VENCIDO']);
+test('RN03/RN04: alert milestones include D-90, D-60, D-30, D-3 and use latest extension', () => {
+  const codigos = (x) => [91, 90, 60, 30, 3, 0, -1].map((d) => calcAlerta(venceEm(d, x), HOJE).codigo);
+  assert.deepEqual(codigos(), ['OK', 'D-90', 'D-60', 'D-30', 'D-3', 'D-3', 'VENCIDO']);
   const ultimo = { tipo_vigencia: '4º Aditivo' };
-  assert.equal(calcAlerta(venceEm(60, ultimo), HOJE).codigo, 'D-60');
+  assert.deepEqual(codigos(ultimo), ['OK', 'D-90', 'D-60', 'D-30', 'D-3', 'D-3', 'VENCIDO']);
   assert.equal(calcAlerta(venceEm(60, ultimo), HOJE).semaforo, 'roxo');
   assert.deepEqual([91, 90, 29].map((d) => calcAlerta(venceEm(d), HOJE).semaforo), ['verde', 'amarelo', 'vermelho']);
   assert.equal(calcAlerta(venceEm(-5, { status: 'Encerrado' }), HOJE).codigo, null);
+
+  const estendido = contrato({
+    termino_vigencia: '2025-05-10',
+    ciclos: [{ ciclo: 1, inicio: '2025-05-11', termino: '2026-07-31', meses: 12, ta: '1º TA' }],
+  });
+  assert.equal(calcAlerta(estendido, HOJE).codigo, 'D-60');
+  assert.equal(calcAlerta(estendido, '2026-08-01').codigo, 'VENCIDO');
 });
 
 test('RN03: D-90 changes the status, except in the last cycle', () => {

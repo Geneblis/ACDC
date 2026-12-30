@@ -2,9 +2,9 @@
 
 import { CFG } from './config.js';
 import { CAMPOS_INVENTARIO, rotulo } from './constants.js';
-import { textoAditados, textoContatos } from './contratos.js';
+import { textoAditados } from './contratos.js';
 import { formatBR } from './dates.js';
-import { calcAlerta } from './rulesEngine.js';
+import { calcAlerta, terminoEfetivo } from './rulesEngine.js';
 import { buscarSetor } from './setores.js';
 
 export function csvEscape(v) {
@@ -26,7 +26,6 @@ export function linhasInventario(contratos) {
   const especiais = {
     alerta: (c) => calcAlerta(c).codigo || '',
     objeto_aditado: (c) => textoAditados(c.objeto_aditado, ' | '),
-    contatos: (c) => textoContatos(c.contatos, ' | '),
   };
   return [
     CAMPOS_INVENTARIO.map((f) => rotulo(f.key)),
@@ -53,6 +52,7 @@ const providencia = (item) => {
   if (item.ultimoCiclo) return 'O contrato está no último ciclo e não admite renovação ordinária. Solicitamos o planejamento de nova contratação.';
   if (item.dias <= 3) return 'Alerta máximo: há risco de interrupção ou extinção do contrato.';
   if (item.dias <= 30) return 'Alerta crítico: solicitamos concluir as pendências e a análise jurídica da renovação.';
+  if (item.dias <= 60) return 'Atenção (D-60): solicitamos acompanhar o andamento da renovação.';
   return 'Solicitamos a abertura do processo de renovação e o atesto do gestor.';
 };
 
@@ -68,14 +68,13 @@ export function montarEmail(item, c = {}) {
     doContrato ? `O contrato ${ident} ${vigencia}.` : `Contrato ${ident}.`,
     providencia(item),
     '',
-    c.termino_vigencia && `Término da vigência: ${formatBR(c.termino_vigencia)}.`,
+    terminoEfetivo(c) && `Término da vigência: ${formatBR(terminoEfetivo(c))}.`,
     c.sei && `Processo SEI: ${c.sei}.`,
   ].filter((l) => l || l === '').join('\n');
-  const ct = c.contatos || {};
   return {
     para: emailsDe([
-      ...CFG.setores.filter((s) => s.avisos).map((s) => s.email), buscarSetor(c.setor_responsavel)?.email,
-      ct.gestor?.email, ct.fiscal?.email, ct.preposto?.email, ct.outros,
+      ...CFG.setores.filter((s) => s.avisos).map((s) => s.email),
+      buscarSetor(c.setor_responsavel)?.email,
     ].filter(Boolean).join(' ')),
     assunto: `Alerta ${item.tipo.replace('_', ' ')}: contrato ${c.numero_contrato || 's/n'}`,
     corpo,

@@ -53,11 +53,11 @@ function contrato(bruto) {
   c.objeto_aditado = Array.isArray(bruto.objeto_aditado)
     ? linhas(bruto.objeto_aditado, ['ta', 'data', 'resumo', 'doc'])
     : texto(bruto.objeto_aditado).split('\n').filter(Boolean).map((resumo) => ({ ta: '', data: '', resumo, doc: '' }));
-  const ct = ehObjeto(bruto.contatos) ? bruto.contatos : { outros: bruto.contatos };
-  c.contatos = { outros: texto(ct.outros) };
-  for (const p of ['gestor', 'fiscal', 'preposto']) c.contatos[p] = { email: texto(ct[p]?.email), telefone: texto(ct[p]?.telefone) };
-
-  c.ciclos = linhas(bruto.ciclos ?? bruto.historico_aditivos, ['ciclo', 'inicio', 'termino', 'meses', 'ta', 'doc']);
+  c.ciclos = linhas(bruto.ciclos ?? bruto.historico_aditivos, ['ciclo', 'inicio', 'termino', 'meses', 'ta', 'doc', 'valor', 'tipo', 'nome_doc', 'data_assinatura'])
+    .map((x) => ({
+      ...x,
+      valor: typeof x.valor === 'number' && Number.isFinite(x.valor) && x.valor >= 0 && x.valor <= 1e15 ? x.valor : '',
+    }));
   c.historico_valor = linhas(bruto.historico_valor, ['em', 'motivo', 'doc_sei', 'de', 'para']);
   c.historico_cnpj = linhas(bruto.historico_cnpj, ['em', 'motivo', 'doc_sei', 'de', 'para']);
   c.log_auditoria = linhas(bruto.log_auditoria, ['em', 'usuario', 'campo', 'anterior', 'novo', 'doc_sei']);

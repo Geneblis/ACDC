@@ -57,6 +57,8 @@ test('individual screen extraction opens line-by-line review and saves into ONE 
   await irPara('inventario');
   await clicar('Extrair desta tela');
   assert.match(tela(), /Revisão linha por linha/);
+  assert.match(tela(), /Histórico de Termos Aditivos, Vigências e Valores/);
+  assert.doesNotMatch(tela(), /CONTATOS/);
   assert.match(tela(), /N° SEI 7012345/);
   assert.equal((await carregar()).contratos.length, antes);
   await clicar('Confirmar e salvar no Inventário');

@@ -1,7 +1,7 @@
 // Contract domain operations. Pure functions (no chrome.* / DOM): easy to unit test.
 
 import { CFG } from './config.js';
-import { CAMPOS_INVENTARIO, CAMPOS_AUDITADOS, PAPEIS_CONTATO, tiposVigencia, rotulo } from './constants.js';
+import { CAMPOS_INVENTARIO, CAMPOS_AUDITADOS, tiposVigencia, rotulo } from './constants.js';
 import { isValidCNPJ, onlyDigits } from './cnpj.js';
 import { calcTermino, todayISO, formatBR, parseISO } from './dates.js';
 import { avaliarRenovacao, cicloAtual, vigenciaAcumulada } from './rulesEngine.js';
@@ -18,7 +18,6 @@ export function novoContrato(dados = {}) {
     status: 'Vigente',
     vigencia_meses: CFG.vigencia.ciclo_meses,
     tipo_vigencia: tiposVigencia()[0],
-    contatos: {},
     origens_sei: {},
     ultimo_recebimento_sei: null,
     ultima_extracao_em: '',
@@ -44,17 +43,38 @@ export function normalizar(c) {
 export const textoAditados = (as = [], sep = '\n') => as
   .map((a) => `${a.ta ? `TA ${a.ta}` : 'Registro'}${a.data ? ` (${formatBR(a.data)})` : ''}${a.resumo ? `: ${a.resumo}` : ''}`).join(sep);
 
-export function textoContatos(ct = {}, sep = '\n') {
-  return [
-    ...PAPEIS_CONTATO.map(([k, nome]) => {
-      const v = [ct[k]?.email, ct[k]?.telefone].filter(Boolean).join(' / ');
-      return v && `${nome}: ${v}`;
-    }),
-    ct.outros,
-  ].filter(Boolean).join(sep);
+const vazio = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
+
+export function classificarVigenciaItem(item = {}, hoje = todayISO(), terminoAtual = '') {
+  const inicio = item.inicio || '';
+  const termino = item.termino || '';
+  const ehAtual = Boolean(terminoAtual && termino && termino === terminoAtual);
+  if (!termino && !inicio) return { situacao: 'sem_data', ehAtual };
+  if (termino && termino < hoje) return { situacao: 'anterior', ehAtual };
+  if (inicio && inicio > hoje) return { situacao: 'nova', ehAtual };
+  return { situacao: 'vigente', ehAtual };
 }
 
-const vazio = (v) => v == null || v === '' || (Array.isArray(v) ? !v.length : typeof v === 'object' && !textoContatos(v));
+export function ordenarCiclos(lista = []) {
+  return [...lista].sort((a, b) => {
+    const ka = a.termino || a.inicio || '';
+    const kb = b.termino || b.inicio || '';
+    if (ka !== kb) return ka.localeCompare(kb);
+    const ia = a.inicio || '';
+    const ib = b.inicio || '';
+    if (ia !== ib) return ia.localeCompare(ib);
+    return (Number(a.ciclo) || 0) - (Number(b.ciclo) || 0);
+  });
+}
+
+export function escolherVigenciaAtual(lista = [], hoje = todayISO()) {
+  if (!Array.isArray(lista) || !lista.length) return null;
+  const comTermino = lista.filter((x) => x.termino);
+  const futurosOuVigentes = comTermino.filter((x) => x.termino >= hoje);
+  const pool = futurosOuVigentes.length ? futurosOuVigentes : comTermino;
+  if (pool.length) return [...pool].sort((a, b) => b.termino.localeCompare(a.termino))[0];
+  return lista.at(-1);
+}
 
 export function camposFaltantes(c) {
   return CAMPOS_INVENTARIO.filter((f) => f.obrigatorio && vazio(c[f.key])).map((f) => rotulo(f.key));
@@ -163,17 +183,6 @@ export function mesclarExtracaoNoContrato(base, campos = {}, docInfo = {}) {
     }
   }
 
-  if (campos.contatos?.valor && !editados.has('contatos')) {
-    const ct = c.contatos && typeof c.contatos === 'object' ? c.contatos : {};
-    const partesAtuais = String(ct.outros || '').split(/;\s*/).filter(Boolean);
-    const novas = String(campos.contatos.valor).split(/;\s*/).filter((x) => x && !partesAtuais.includes(x));
-    if (novas.length) {
-      c.contatos = { ...ct, outros: [...partesAtuais, ...novas].join('; ') };
-      registrarOrigem('contatos', campos.contatos.trecho);
-      alterou = true;
-    }
-  }
-
   if (campos.ultimo_recebimento_sei?.valor?.data) {
     const novoR = campos.ultimo_recebimento_sei.valor;
     const antR = c.ultimo_recebimento_sei;
@@ -242,7 +251,14 @@ export function aplicarAditivo(c, ta = {}) {
   const av = avaliarRenovacao(c, meses);
   if (!av.ok) return av;
   const p = av.projecao;
-  const inicial = { ciclo: cicloAtual(c), inicio: c.inicio_vigencia || '', termino: c.termino_vigencia, meses: c.vigencia_meses };
+  const inicial = {
+    ciclo: cicloAtual(c),
+    inicio: c.inicio_vigencia || '',
+    termino: c.termino_vigencia,
+    meses: c.vigencia_meses,
+    valor: c.valor !== '' && c.valor != null ? c.valor : '',
+    tipo: 'Contrato Inicial',
+  };
   const novo = {
     ...c,
     inicio_vigencia: p.inicio,
@@ -250,7 +266,17 @@ export function aplicarAditivo(c, ta = {}) {
     vigencia_meses: meses,
     tipo_vigencia: tiposVigencia()[p.ciclo],
     status: 'Vigente',
-    ciclos: [...(c.ciclos?.length ? c.ciclos : [inicial]), { ciclo: p.ciclo, inicio: p.inicio, termino: p.termino, meses, ta: ta.numero || '' }],
+    ciclos: [...(c.ciclos?.length ? c.ciclos : [inicial]), {
+      ciclo: p.ciclo,
+      inicio: p.inicio,
+      termino: p.termino,
+      meses,
+      ta: ta.numero || '',
+      doc: ta.doc || '',
+      valor: ta.valor !== '' && ta.valor != null && Number.isFinite(Number(ta.valor)) ? Number(ta.valor) : (c.valor !== '' && c.valor != null ? c.valor : ''),
+      tipo: 'Termo Aditivo',
+      data_assinatura: ta.data || '',
+    }],
     objeto_aditado: [...(c.objeto_aditado || []), { ta: ta.numero || '', data: ta.data || '', resumo: ta.resumo || `Prorrogação por ${meses} meses`, doc: ta.doc || '' }],
   };
   if (ta.valor !== '' && ta.valor != null && Number.isFinite(Number(ta.valor))) novo.valor = Number(ta.valor);
@@ -280,12 +306,7 @@ export function aplicarRevisaoConfirmada(base, selecao = {}, ctx = {}) {
   for (const item of selecao.campos || []) {
     const { key, valor, numero_sei = '', nome_doc = '', pagina = null } = item;
     if (!key || valor === undefined || valor === null || valor === '') continue;
-    if (key === 'contatos') {
-      const ct = c.contatos && typeof c.contatos === 'object' ? c.contatos : {};
-      const atuais = String(ct.outros || '').split(/;\s*/).filter(Boolean);
-      const novas = String(valor).split(/;\s*/).filter((x) => x && !atuais.includes(x));
-      c.contatos = { ...ct, outros: [...atuais, ...novas].join('; ') };
-    } else if (key === 'ultimo_recebimento_sei') {
+    if (key === 'ultimo_recebimento_sei') {
       c.ultimo_recebimento_sei = valor;
     } else {
       c[key] = ['valor', 'vigencia_meses'].includes(key) && valor !== '' && Number.isFinite(Number(valor))
@@ -303,45 +324,65 @@ export function aplicarRevisaoConfirmada(base, selecao = {}, ctx = {}) {
 
   // Confirmed vigência / prorrogação / aditivo rows -> ciclos & objeto_aditado (deduplicated).
   const prorrogacoes = Array.isArray(selecao.prorrogacoes) ? selecao.prorrogacoes : [];
+  const algumAtual = prorrogacoes.some((p) => p.usarComoAtual);
+  const autoAtual = !algumAtual && prorrogacoes.length ? escolherVigenciaAtual(prorrogacoes) : null;
   for (const p of prorrogacoes) {
     const doc = String(p.numero_sei || '');
     const ta = String(p.ta || '').trim();
     const inicio = String(p.inicio || '').trim();
     const termino = String(p.termino || '').trim();
     const meses = p.meses !== '' && p.meses != null && Number.isFinite(Number(p.meses)) ? Number(p.meses) : '';
-    const resumo = String(p.resumo || p.nome_doc || p.tipo || 'Vigência / Prorrogação').trim();
-    const dupCiclo = c.ciclos.some((x) => x.inicio === inicio && x.termino === termino && (x.ta || '') === ta && (x.doc || '') === doc);
-    if ((inicio || termino || meses) && !dupCiclo) {
-      const idxCiclo = /^(\d+)/.exec(ta)?.[1] ? Number(/^(\d+)/.exec(ta)[1]) : c.ciclos.length;
-      c.ciclos.push({ ciclo: idxCiclo, inicio, termino, meses, ta, doc });
+    const valor = p.valor !== '' && p.valor != null && Number.isFinite(Number(p.valor)) ? Number(p.valor) : '';
+    const tipo = String(p.tipo || '').trim();
+    const nome_doc = String(p.nome_doc || '').trim();
+    const data_assinatura = String(p.data_assinatura || '').trim();
+    const resumo = String(p.resumo || nome_doc || tipo || 'Vigência / Prorrogação').trim();
+    const existingIdx = c.ciclos.findIndex((x) => x.inicio === inicio && x.termino === termino && (x.ta || '') === ta && (x.doc || '') === doc);
+    if (inicio || termino || meses) {
+      const idxCiclo = /^(\d+)/.exec(ta)?.[1] ? Number(/^(\d+)/.exec(ta)[1]) : (existingIdx >= 0 ? c.ciclos[existingIdx].ciclo : c.ciclos.length);
+      const novoCiclo = { ciclo: idxCiclo, inicio, termino, meses, ta, doc, valor, tipo, nome_doc, data_assinatura };
+      if (existingIdx >= 0) {
+        const ant = c.ciclos[existingIdx];
+        c.ciclos[existingIdx] = {
+          ...ant,
+          valor: valor !== '' ? valor : (ant.valor ?? ''),
+          tipo: tipo || ant.tipo || '',
+          nome_doc: nome_doc || ant.nome_doc || '',
+          data_assinatura: data_assinatura || ant.data_assinatura || '',
+          doc: doc || ant.doc || '',
+        };
+      } else {
+        c.ciclos.push(novoCiclo);
+      }
     }
-    if (/aditivo|prorroga|apostila/i.test(`${p.tipo || ''} ${ta} ${resumo}`)) {
-      const dupObj = c.objeto_aditado.some((x) => (doc && x.doc === doc && x.resumo === resumo) || (ta && x.ta === ta && x.data === (p.data_assinatura || '')));
-      if (!dupObj) c.objeto_aditado.push({ ta, data: p.data_assinatura || '', resumo, doc });
+    if (/aditivo|prorroga|apostila/i.test(`${tipo} ${ta} ${resumo}`)) {
+      const dupObj = c.objeto_aditado.some((x) => (doc && x.doc === doc && x.resumo === resumo) || (ta && x.ta === ta && x.data === data_assinatura));
+      if (!dupObj) c.objeto_aditado.push({ ta, data: data_assinatura, resumo, doc });
     }
-    if (p.usarComoAtual) {
+    if (p.usarComoAtual || p === autoAtual) {
       if (inicio) c.inicio_vigencia = inicio;
       if (termino) c.termino_vigencia = termino;
       if (meses) c.vigencia_meses = meses;
       const numAd = Number(/^(\d+)/.exec(ta)?.[1] || 0);
       if (numAd > 0 && numAd <= CFG.vigencia.max_aditivos) c.tipo_vigencia = tiposVigencia()[numAd];
-      else if (/inicial/i.test(p.tipo || '')) c.tipo_vigencia = tiposVigencia()[0];
-      if (p.valor !== '' && p.valor != null && Number.isFinite(Number(p.valor))) {
-        c.valor = Number(p.valor);
-        c.origens_sei.valor = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
+      else if (/inicial/i.test(tipo)) c.tipo_vigencia = tiposVigencia()[0];
+      if (valor !== '') {
+        c.valor = valor;
+        c.origens_sei.valor = { numero_sei: doc, nome: `${nome_doc}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
       }
       if (termino) {
-        c.origens_sei.termino_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
+        c.origens_sei.termino_vigencia = { numero_sei: doc, nome: `${nome_doc}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
         editados.add('termino_vigencia');
       }
       if (inicio) {
-        c.origens_sei.inicio_vigencia = { numero_sei: doc, nome: `${p.nome_doc || ''}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
+        c.origens_sei.inicio_vigencia = { numero_sei: doc, nome: `${nome_doc}${p.pagina ? ` (pág. ${p.pagina})` : ''}`.trim() };
         editados.add('inicio_vigencia');
       }
       if (meses) editados.add('vigencia_meses');
     }
-    marcarDoc(doc, p.nome_doc, 'vigencia');
+    marcarDoc(doc, nome_doc, 'vigencia');
   }
+  c.ciclos = ordenarCiclos(c.ciclos);
 
   for (const d of selecao.documentos || []) {
     if (d.categoria === 'Ignorar') continue;

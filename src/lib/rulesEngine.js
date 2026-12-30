@@ -10,20 +10,31 @@ export function cicloAtual(c) {
   return Number(/^(\d+)º/.exec(c.tipo_vigencia || '')?.[1] || 0);
 }
 
+// Latest valid expiration date considering both termino_vigencia and all extensions in ciclos.
+export function terminoEfetivo(c) {
+  const candidatas = [
+    c?.termino_vigencia,
+    ...((Array.isArray(c?.ciclos) ? c.ciclos : []).map((x) => x?.termino)),
+  ].filter((d) => typeof d === 'string' && parseISO(d));
+  return candidatas.length ? candidatas.sort().at(-1) : '';
+}
+
 export function vigenciaAcumulada(c) {
-  if (!parseISO(c.data_celebracao) || !parseISO(c.termino_vigencia)) return 0;
-  return Math.max(0, monthsBetween(c.data_celebracao, addDays(c.termino_vigencia, 1)));
+  const termino = terminoEfetivo(c);
+  if (!parseISO(c.data_celebracao) || !termino) return 0;
+  return Math.max(0, monthsBetween(c.data_celebracao, addDays(termino, 1)));
 }
 
 // RN01 + RN04: can this contract receive another ordinary renewal?
 export function avaliarRenovacao(c, meses = CFG.vigencia.ciclo_meses) {
-  if (!parseISO(c.data_celebracao) || !parseISO(c.termino_vigencia)) {
+  const terminoAtual = terminoEfetivo(c);
+  if (!parseISO(c.data_celebracao) || !terminoAtual) {
     return { ok: false, regra: null, motivo: 'Informe DATA CELEBRAÇÃO e TÉRMINO VIGÊNCIA.' };
   }
   if (cicloAtual(c) >= CFG.vigencia.max_aditivos) {
     return { ok: false, regra: 'RN04', motivo: 'Contrato no último ciclo.', norma: CFG.normas.RN04 };
   }
-  const inicio = addDays(c.termino_vigencia, 1);
+  const inicio = addDays(terminoAtual, 1);
   const termino = calcTermino(inicio, meses);
   const acumulada = monthsBetween(c.data_celebracao, addDays(termino, 1));
   if (acumulada > CFG.vigencia.limite_meses) {
@@ -39,12 +50,13 @@ export function emUltimoCiclo(c) {
 // Severity by days left (0 = most severe).
 const gravidadePorDias = (dias) => (dias < 0 ? 0 : dias <= 3 ? 1 : dias <= 30 ? 2 : dias <= 60 ? 4 : 5);
 
-// RN03 / RN04 — alert code + traffic light.
+// RN03 / RN04 — alert code + traffic light using the latest extension (aditivo) date.
 export function calcAlerta(c, hoje = todayISO()) {
-  if (STATUS_INATIVOS.includes(c.status) || !parseISO(c.termino_vigencia)) {
-    return { codigo: null, dias: null, semaforo: 'neutro' };
+  const termino = terminoEfetivo(c);
+  if (STATUS_INATIVOS.includes(c.status) || !termino) {
+    return { codigo: null, dias: null, semaforo: 'neutro', termino: '' };
   }
-  const dias = diffDays(hoje, c.termino_vigencia);
+  const dias = diffDays(hoje, termino);
   const ultimo = emUltimoCiclo(c);
   const marcos = ultimo ? CFG.alertas.ultimo_ciclo : CFG.alertas.ordinaria;
   const marco = Math.min(...marcos.filter((m) => dias <= m));
@@ -52,7 +64,7 @@ export function calcAlerta(c, hoje = todayISO()) {
 
   let semaforo = dias < 30 ? 'vermelho' : dias <= 90 ? 'amarelo' : 'verde';
   if (ultimo && dias >= 0) semaforo = 'roxo';
-  return { codigo, dias, ultimoCiclo: ultimo, semaforo, gravidade: gravidadePorDias(dias) };
+  return { codigo, dias, ultimoCiclo: ultimo, semaforo, gravidade: gravidadePorDias(dias), termino };
 }
 
 export function listarPendencias({ contratos = [] }, hoje = todayISO()) {

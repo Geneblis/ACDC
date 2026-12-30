@@ -3,6 +3,7 @@
 
 import { aplicarAjustes, sanearAjustes } from './config.js';
 import { dbVazio, garantirLogImutavel, sanearBanco, sanearOrigensSei } from './banco.js';
+import { terminoEfetivo } from './rulesEngine.js';
 
 const REGISTROS = ['contratos'];
 const ITENS = 'itens'; // single values: ajustes, sei, vistos
@@ -92,7 +93,7 @@ export async function carregar() {
   const config = sanearAjustes(ajustes?.valor);
   aplicarAjustes(config);
   return {
-    ...dbVazio(), config, contratos: contratos.sort(porTexto('termino_vigencia')),
+    ...dbVazio(), config, contratos: contratos.sort((a, b) => (terminoEfetivo(a) || '9999').localeCompare(terminoEfetivo(b) || '9999')),
   };
 }
 

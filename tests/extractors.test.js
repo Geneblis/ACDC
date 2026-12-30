@@ -72,7 +72,7 @@ test('contract header, period, expense codes and contacts', () => {
   const c = extrairCamposContrato(`PROCESSO ADMINISTRATIVO Nº 45/2026. PREGÃO ELETRÔNICO Nº 12/2026.
     CONTRATANTE: Órgão Exemplo, CNPJ 11.444.777/0001-61. CONTRATADA: Empresa Modelo Ltda, CNPJ 11.222.333/0001-81.
     Vigência de 01/02/2026 a 31/01/2027.
-    Contato: preposto@modelo.com.br (00) 99999-1234. Local, 5 de janeiro de 2026.
+    Local, 5 de janeiro de 2026.
     Documento assinado eletronicamente por Fulano de Tal, Diretor, em 06/01/2026, às 10:00`);
   assert.equal(c.numero_processo.valor, '45/2026');
   assert.equal(c.modalidade.valor, 'PREGÃO ELETRÔNICO 12/2026');
@@ -80,7 +80,14 @@ test('contract header, period, expense codes and contacts', () => {
   assert.equal(c.cnpj.valor, '11.222.333/0001-81');
   assert.deepEqual([c.inicio_vigencia.valor, c.termino_vigencia.valor], ['2026-02-01', '2027-01-31']);
   assert.equal(c.data_celebracao.valor, '2026-01-06');
-  assert.match(c.contatos.valor, /preposto@modelo\.com\.br; \(00\) 99999-1234/);
+});
+
+test('extrairVigenciasEAditivos inherits TA value/signature and computes missing termino/meses', () => {
+  const txt = '2º Termo Aditivo. Valor global R$ 12.345,67. Assinado em 10/01/2026. Vigência de 01/02/2026 a 31/01/2027.';
+  const lista = extrairVigenciasEAditivos(txt, { numero_sei: '7012346', nome_doc: '2º Termo Aditivo (7012346)' });
+  assert.equal(lista[0].valor, 12345.67);
+  assert.equal(lista[0].data_assinatura, '2026-01-10');
+  assert.equal(lista[0].meses, 12);
 });
 
 test('process data screen (label: value)', () => {

@@ -11,7 +11,7 @@ Serve a qualquer instituição que use o SEI. Não precisa de servidor, de API n
 - **Alertas:** lista contratos vencidos ou a vencer, novos documentos e processos ainda não abertos no SEI.
 - **Atalhos para o SEI:** botões levam ao processo, aos andamentos, aos dados do processo e ao último contrato ou aditivo.
 - **Leitura da tela:** encontra nº do contrato, CNPJ, valor, vigência e outros campos na tela ou no PDF aberto, com revisão linha por linha antes de salvar.
-- **Inventário:** cadastro de contratos (23 campos) com busca, filtros, histórico de valor e CNPJ e trilha de auditoria.
+- **Inventário:** cadastro de contratos (22 campos) com busca, filtros, histórico de Termos Aditivos (datas antigas, novas, vigentes e valores), histórico de valor e CNPJ e trilha de auditoria.
 - **Planilhas e backup:** exporta para Excel e CSV, e salva ou importa um backup local e setores em JSON.
 
 ## Como instalar

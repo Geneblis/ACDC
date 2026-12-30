@@ -17,7 +17,7 @@ O AC/DC é uma extensão Manifest V3. Ela aproveita a sessão que o usuário já
 | Aba | Conteúdo |
 | --- | --- |
 | Alertas | Pendências por gravidade, processos não abertos no SEI, atalhos e e-mail pronto |
-| Inventário | Cadastro (23 campos), filtros, revisão linha por linha e histórico dos contratos |
+| Inventário | Cadastro (22 campos), filtros, revisão linha por linha e histórico de Termos Aditivos/valores dos contratos |
 | Dados | Planilhas, backup, transparência LGPD, desvinculação do SEI e exclusão total |
 | Ajustes | Leitura segura, setores (manual, unidade do SEI e JSON local) e limites de vigência |
 
@@ -58,7 +58,7 @@ Os links do SEI valem só para a sessão atual. Por isso, os botões usam a pesq
 
 | Tela aberta | O que é procurado |
 | --- | --- |
-| Contrato ou aditivo (texto ou PDF) | Nº, modalidade, fornecedor, CNPJ, objeto, valor, datas, vigência e contatos |
+| Contrato ou aditivo (texto ou PDF) | Nº, modalidade, fornecedor, CNPJ, objeto, valor, datas e vigência |
 | Dados do processo | Especificação, interessados e CNPJ |
 | Andamentos | Data, hora, dia da semana e unidade de origem do último recebimento |
 | Certidão | Data de validade |
@@ -71,8 +71,8 @@ Cada valor aparece com o trecho de onde saiu. Nada é salvo sem o usuário clica
 | --- | --- |
 | RN01 | Bloqueia a renovação que ultrapasse o limite total, contado da celebração (padrão: 60 meses) |
 | RN02 | Um ciclo inicial e um número máximo de renovações (padrão: 12 meses e 4 renovações), com histórico de cada ciclo |
-| RN03 | Alertas a 90, 30 e 3 dias do término; aos 90 dias, o status muda para "Em renovação" |
-| RN04 | No último ciclo, bloqueia o aditivo ordinário, sugere nova contratação e alerta a 90 e 60 dias |
+| RN03 | Alertas a 90, 60, 30 e 3 dias do término efetivo (considerando a última extensão/aditivo); aos 90 dias, o status muda para "Em renovação" |
+| RN04 | No último ciclo, bloqueia o aditivo ordinário, sugere nova contratação e alerta a 90, 60, 30 e 3 dias |
 | RN05 | O Atestado de Capacidade Técnica existe só na Fila A |
 | RN06 | As assinaturas da autorização de despesa seguem ordem obrigatória, diferente em cada fila |
 
